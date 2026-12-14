@@ -6,6 +6,9 @@ Chatbot Telegram berbasis **Python**, **Google Gemini (`google-genai`)**, dan **
 
 ## Fitur Utama
 
+- **Chatbot Percakapan & Bantuan Tugas:** Bot melayani sapaan, obrolan ringan,
+  pertanyaan umum, dan permintaan yang belum jelas dengan jawaban ramah; tugas
+  database dijalankan melalui function calling hanya saat benar-benar diperlukan.
 - **Pencarian & Filter Cerdas (`cari_data`):** Mencari dengan pencocokan parsial pada kolom-kolom workbook seperti `NAMA`, `NOTEL`, `STO`, dan `ASSET_STATUS`.
 - **Operasi CRUD (`tambah_data`, `update_data`, `hapus_data`):** Mendukung pengisian field sebagian atau seluruh 23 kolom; field yang tidak diberikan saat tambah menjadi `NULL`, sedangkan update hanya mengubah field yang diberikan.
 - **Baca & hapus data:** Filter baca bersifat parsial; tanpa filter, bot membaca semua baris. Penghapusan hanya untuk satu baris berdasarkan ID dan memerlukan konfirmasi—tidak tersedia penghapusan massal.
@@ -22,6 +25,15 @@ Chatbot Telegram berbasis **Python**, **Google Gemini (`google-genai`)**, dan **
 - **Impor Excel:** Saat pengguna ingin mengimpor atau memperbarui data dari Excel, pengguna mengirim file `.xlsx` sebagai lampiran dokumen Telegram. Baris dengan `id` yang sudah ada diperbarui, sedangkan baris tanpa `id` atau dengan `id` baru ditambahkan sebagai baris baru. Nilai kosong tidak menimpa data lama, dan duplikat ID ditolak.
 - **Kontrol Akses Whitelist:** Membatasi penggunaan bot hanya untuk Telegram User ID yang terdaftar di `ALLOWED_USER_IDS`.
 - **Siap Jalan di Docker:** Terorkestrasi bersama layanan MySQL 8.0 menggunakan `docker-compose.yml` dengan volume data persisten (`mysql_data`); mendukung Docker Engine dan Compose native di WSL tanpa Docker Desktop.
+- **Struktur Backend Terpisah:** Bot Telegram, database Python, workbook data, dan
+  Dockerfile bot berada dalam folder `backend/`. Frontend Next.js berada dalam
+  folder `frontend/`; folder root berfungsi sebagai root Docker Compose.
+- **Frontend Web Next.js:** Menampilkan dan mengelola tabel `pelanggan`,
+  pencarian, CRUD, dan simulator percakapan pada `http://127.0.0.1:3000`.
+  Frontend dan API dijalankan sepenuhnya oleh Next.js/TypeScript. Untuk Docker,
+  Next.js terhubung langsung ke MySQL melalui jaringan Compose. Untuk Vercel,
+  set `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, dan `DB_NAME` ke MySQL
+  yang dapat dijangkau dari internet.
 
 ---
 

@@ -6,10 +6,16 @@ Python, Google Gemini, MySQL, dan Docker.
 
 ## Versi Saat Ini
 
-- **Versi aktif:** `v1.6.6`
-- **Status:** Patch
-- **Tanggal pembaruan:** `2026-12-11`
-- **Ringkasan:** CRUD dan pembaruan batch MySQL melalui Gemini/Excel, whitelist
+- **Versi aktif:** `v1.10.0`
+- **Status:** Minor
+- **Tanggal pembaruan:** `2026-12-14`
+- **Ringkasan:** Integrasi frontend Next.js/MySQL melalui Docker Compose dan
+  pemisahan kode backend Telegram/database di folder `backend/`; tampilan
+  data pelanggan, CRUD web, simulator pencarian, dan riwayat aktivitas;
+  desain dashboard bergaya Google Gemini dengan gradient biru responsif;
+  login admin dan chatbot Gemini untuk pengelolaan environment;
+  percakapan umum yang ramah dan tugas database melalui Gemini/Excel,
+  CRUD dan pembaruan batch MySQL, whitelist
   Telegram User ID, audit aktivitas MySQL terpisah dari Docker logs,
   shortcut riwayat terbaru/terlama, konfirmasi hapus per ID, CRUD 23 kolom
   Excel, impor dan ekspor `.xlsx`, dan Docker Compose di WSL.
@@ -51,6 +57,47 @@ Gunakan **Conventional Commits** dengan format ringkas berikut:
 ```
 
 ## Riwayat Pembaruan (Changelog)
+
+### `v1.10.0` — 2026-12-14
+
+- `feat(auth):` batasi seluruh dashboard dan API data frontend dengan login admin
+  berbasis sesi HTTP-only serta kredensial `ADMIN_USERNAME` dan `ADMIN_PASSWORD`.
+- `feat(admin):` tambahkan pengelolaan environment melalui chatbot admin dengan
+  daftar variabel yang disamarkan dan pembaruan kunci yang diizinkan.
+
+### `v1.9.0` — 2026-12-14
+
+- `feat(frontend):` hadirkan tampilan dashboard bergaya Google Gemini dengan
+  font Google Sans, gradient biru 500–400, sidebar responsif, kartu ringkasan,
+  panel chatbot, tabel pelanggan, dan dialog CRUD yang adaptif di semua perangkat.
+
+### `v1.8.2` — 2026-12-14
+
+- `refactor(structure):` pindahkan bot Telegram, modul database Python,
+  requirement, workbook data, dan Dockerfile bot ke folder `backend/`.
+- `chore(docker):` jadikan folder root sebagai root Docker Compose dan
+  frontend Next.js serta layanan MySQL sebagai layanan Compose terpisah.
+
+### `v1.8.1` — 2026-12-14
+
+- `feat(frontend):` ganti tampilan PHP lama dengan Next.js/React full TypeScript.
+- `feat(frontend):` pindahkan API PHP ke Next.js API route TypeScript yang
+  terkoneksi langsung ke MySQL, sehingga frontend dan API sepenuhnya Next.js.
+
+### `v1.8.0` — 2026-12-14
+
+- `feat(frontend):` integrasikan folder frontend PHP ke Docker Compose pada
+  `http://127.0.0.1:8080` dengan API CRUD MySQL yang memakai skema `pelanggan`
+  yang sama dengan bot Telegram.
+- `feat(frontend):` tambahkan tampilan data, pencarian, tambah, ubah, hapus,
+  simulator chatbot berbasis data lokal, dan riwayat aktivitas MySQL.
+
+### `v1.7.0` — 2026-12-14
+
+- `feat(prompt):` layani sapaan, percakapan biasa, pertanyaan umum, dan permintaan
+  yang masih bingung dengan respons ramah serta mengajukan klarifikasi singkat.
+- `feat(chat):` naikkan variasi respons percakapan agar bot tetap alami sekaligus
+  memakai function calling untuk tugas data yang benar-benar diperlukan.
 
 ### `v1.6.6` — 2026-12-11
 

@@ -117,6 +117,35 @@ Build dan jalankan layanan:
 docker compose up -d --build
 ```
 
+Frontend Next.js beserta API TypeScript juga dijalankan oleh perintah tersebut. Buka
+`http://127.0.0.1:3000` pada browser untuk melihat data pelanggan dan melakukan
+pencarian atau CRUD. API Next.js tersedia di `/api/data`, `/api/logs`, dan
+`/api/health`.
+
+Frontend merupakan dashboard khusus admin. Seluruh halaman dan API data dilindungi
+login; atur `ADMIN_USERNAME`, `ADMIN_PASSWORD`, dan `ADMIN_SESSION_SECRET` pada
+`.env`. Setelah login, gunakan chatbot admin dengan perintah:
+
+```text
+daftar env
+ubah GEMINI_MODEL menjadi gemini-2.5-flash
+set ALLOWED_USER_IDS = 123456789,987654321
+```
+
+Perubahan environment disimpan ke `.env` dan nilai rahasia tidak ditampilkan
+langsung. Restart container yang terkait agar konfigurasi baru diterapkan:
+
+```bash
+docker compose restart frontend bot
+```
+
+Untuk deployment Vercel:
+
+1. Siapkan MySQL publik atau MySQL Docker yang dapat dijangkau dari Vercel.
+2. Tambahkan `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, dan `DB_NAME`
+   sebagai environment variable project Vercel.
+3. Deploy folder `frontend` sebagai project Next.js.
+
 Periksa status container dan log:
 
 ```bash
@@ -158,6 +187,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 Pasang dependensi dan jalankan bot:
 
 ```powershell
+cd backend
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 python main.py
