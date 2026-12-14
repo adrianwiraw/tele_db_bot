@@ -1,5 +1,7 @@
 # Environment files and secrets
 .env
+.env.*
+!.env_example
 !.env.example
 
 # Python bytecode and virtual environments
@@ -20,6 +22,8 @@ htmlcov/
 # Generated exports and logs
 *.xlsx
 *.log
+backend/data/*.xlsx
+backend/data/*.csv
 
 # Local editor and operating-system files
 .vscode/
@@ -29,4 +33,16 @@ Thumbs.db
 
 # Node.js and Next.js build artifacts
 node_modules/
+frontend/node_modules/
 .next/
+frontend/.next/
+frontend/.turbo/
+frontend/coverage/
+frontend/out/
+frontend/*.tsbuildinfo
+
+# npm/yarn/pnpm caches and logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*

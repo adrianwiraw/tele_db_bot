@@ -42,7 +42,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 # Konfigurasi model Gemini
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview").strip()
 
 # Inisialisasi beberapa Gemini Client. Fallback GEMINI_API_KEY dipertahankan
 # agar konfigurasi lama tetap kompatibel.

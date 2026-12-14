@@ -6,8 +6,8 @@ Python, Google Gemini, MySQL, dan Docker.
 
 ## Versi Saat Ini
 
-- **Versi aktif:** `v1.10.0`
-- **Status:** Minor
+- **Versi aktif:** `v1.10.2`
+- **Status:** Patch
 - **Tanggal pembaruan:** `2026-12-14`
 - **Ringkasan:** Integrasi frontend Next.js/MySQL melalui Docker Compose dan
   pemisahan kode backend Telegram/database di folder `backend/`; tampilan
@@ -57,6 +57,21 @@ Gunakan **Conventional Commits** dengan format ringkas berikut:
 ```
 
 ## Riwayat Pembaruan (Changelog)
+
+### `v1.10.2` — 2026-12-14
+
+- `chore(git):` sesuaikan `.gitignore` dengan tata letak backend/frontend,
+  mengabaikan build Next.js, dependency Node.js, cache npm, hasil workbook,
+  dan varian file environment rahasia.
+
+### `v1.10.1` — 2026-12-14
+
+- `fix(gemini):` samakan fallback model bot dan frontend ke
+  `gemini-3-flash-preview` serta perbarui contoh pada template `.env`.
+- `fix(docker):` gunakan base Node.js Debian dan build Webpack untuk
+  binding Next.js/SWC yang kompatibel pada Docker Linux `x86_64`.
+- `docs(admin):` dokumentasikan login admin, chatbot Gemini environment,
+  layanan Compose `client`, dan perintah restart terkait.
 
 ### `v1.10.0` — 2026-12-14
 

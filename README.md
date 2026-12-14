@@ -29,7 +29,12 @@ Chatbot Telegram berbasis **Python**, **Google Gemini (`google-genai`)**, dan **
   Dockerfile bot berada dalam folder `backend/`. Frontend Next.js berada dalam
   folder `frontend/`; folder root berfungsi sebagai root Docker Compose.
 - **Frontend Web Next.js:** Menampilkan dan mengelola tabel `pelanggan`,
-  pencarian, CRUD, dan simulator percakapan pada `http://127.0.0.1:3000`.
+  pencarian, CRUD, serta chatbot admin pada `http://127.0.0.1:3000`.
+  Seluruh dashboard dan API data dilindungi login berbasis sesi HTTP-only;
+  chatbot admin dapat menampilkan daftar environment yang disamarkan dan
+  memperbarui kunci environment yang diizinkan.
+  Pengaturan akses menggunakan `ADMIN_USERNAME`, `ADMIN_PASSWORD`, dan
+  `ADMIN_SESSION_SECRET`.
   Frontend dan API dijalankan sepenuhnya oleh Next.js/TypeScript. Untuk Docker,
   Next.js terhubung langsung ke MySQL melalui jaringan Compose. Untuk Vercel,
   set `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, dan `DB_NAME` ke MySQL
@@ -43,7 +48,7 @@ Chatbot Telegram berbasis **Python**, **Google Gemini (`google-genai`)**, dan **
 
 1. **Penerimaan Pesan (`main.py`):** User mengirim pesan teks ke bot Telegram. `python-telegram-bot` meneruskan event ke handler `handle_message`.
 2. **Validasi Akses:** `is_authorized()` memeriksa apakah `user.id` pengirim ada di `ALLOWED_USER_IDS`. Jika tidak terdaftar, bot menolak akses.
-3. **Sesi Chat & Indikator Status:** Bot mengambil atau membuat sesi chat per user (`client.chats.create(model="gemini-2.5-flash", config=gemini_config)`) dan mengirim status `typing` ke chat Telegram.
+3. **Sesi Chat & Indikator Status:** Bot mengambil atau membuat sesi chat per user dari model `GEMINI_MODEL` dengan fallback `gemini-3-flash-preview` (`client.chats.create(model=GEMINI_MODEL, config=gemini_config)`) dan mengirim status `typing` ke chat Telegram.
 4. **Keputusan AI (`google-genai`):** Gemini membaca pesan user bersama `SYSTEM_INSTRUCTION` dan daftar fungsi (`cari_data`, `tambah_data`, `update_data`, `hapus_data`, `export_ke_excel`).
    - Jika butuh data/aksi database, Gemini memanggil fungsi yang sesuai dengan argumen terstruktur.
    - Jika butuh konfirmasi hapus data, AI menampilkan ID, `NAMA`, `ALAMAT`, `NOTEL`, dan `ASSET_STATUS` terlebih dahulu sebelum memanggil `hapus_data`.

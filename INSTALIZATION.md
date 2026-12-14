@@ -67,6 +67,10 @@ Edit `.env` dan ganti semua placeholder dengan kredensial/konfigurasi milik
 sendiri. `.env_example` hanyalah template; Docker Compose dan aplikasi membaca
 file `.env`, bukan `.env_example`.
 
+Model Gemini default yang direkomendasikan adalah `gemini-3-flash-preview`.
+Frontend admin dan bot Telegram dapat menggunakan model yang sama melalui
+`GEMINI_MODEL`.
+
 `ALLOWED_USER_IDS` wajib memuat setidaknya satu ID yang valid. Jika kosong,
 semua pengguna akan ditolak. Untuk mengizinkan beberapa pengguna, contoh:
 
@@ -119,8 +123,9 @@ docker compose up -d --build
 
 Frontend Next.js beserta API TypeScript juga dijalankan oleh perintah tersebut. Buka
 `http://127.0.0.1:3000` pada browser untuk melihat data pelanggan dan melakukan
-pencarian atau CRUD. API Next.js tersedia di `/api/data`, `/api/logs`, dan
-`/api/health`.
+pencarian atau CRUD. API Next.js tersedia di `/api/data` dan `/api/admin`;
+perintah `health`, `logs`, dan `data` dapat dipanggil melalui parameter
+`action` pada `/api/[...path]`.
 
 Frontend merupakan dashboard khusus admin. Seluruh halaman dan API data dilindungi
 login; atur `ADMIN_USERNAME`, `ADMIN_PASSWORD`, dan `ADMIN_SESSION_SECRET` pada
@@ -128,7 +133,7 @@ login; atur `ADMIN_USERNAME`, `ADMIN_PASSWORD`, dan `ADMIN_SESSION_SECRET` pada
 
 ```text
 daftar env
-ubah GEMINI_MODEL menjadi gemini-2.5-flash
+ubah GEMINI_MODEL menjadi gemini-3-flash-preview
 set ALLOWED_USER_IDS = 123456789,987654321
 ```
 
@@ -136,7 +141,7 @@ Perubahan environment disimpan ke `.env` dan nilai rahasia tidak ditampilkan
 langsung. Restart container yang terkait agar konfigurasi baru diterapkan:
 
 ```bash
-docker compose restart frontend bot
+docker compose restart client bot
 ```
 
 Untuk deployment Vercel:
