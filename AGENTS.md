@@ -6,11 +6,18 @@ Python, Google Gemini, MySQL, dan Docker.
 
 ## Versi Saat Ini
 
-- **Versi aktif:** `v1.10.2`
+- **Versi aktif:** `v1.12.6`
 - **Status:** Patch
 - **Tanggal pembaruan:** `2026-12-14`
-- **Ringkasan:** Integrasi frontend Next.js/MySQL melalui Docker Compose dan
-  pemisahan kode backend Telegram/database di folder `backend/`; tampilan
+- **Ringkasan:** Tampilkan error login lewat toast dan beri placeholder pada form;
+  sesuaikan pengelolaan environment untuk Vercel dan Docker lokal;
+  hilangkan label akun berulang dan beri tombol keluar gradient
+  merah; sesuaikan lebar footer dengan kolom utama agar tidak tertutup chatbot;
+  pertahankan chatbot admin fixed di kanan pada semua halaman dashboard;
+  halaman frontend untuk 100 riwayat aktivitas Telegram terbaru
+  dengan pratinjau perintah yang disamarkan; integrasi frontend Next.js/MySQL
+  melalui Docker Compose dan pemisahan kode backend Telegram/database di
+  folder `backend/`; tampilan
   data pelanggan, CRUD web, simulator pencarian, dan riwayat aktivitas;
   desain dashboard bergaya Google Gemini dengan gradient biru responsif;
   login admin dan chatbot Gemini untuk pengelolaan environment;
@@ -57,6 +64,216 @@ Gunakan **Conventional Commits** dengan format ringkas berikut:
 ```
 
 ## Riwayat Pembaruan (Changelog)
+
+### `v1.12.6` — 2026-12-14
+
+- `fix(auth):` tampilkan error login admin melalui toast dan tambahkan placeholder
+  pada kolom nama pengguna serta kata sandi.
+
+### `v1.12.5` — 2026-12-14
+
+- `fix(vercel):` arahkan perubahan environment Vercel ke project settings dan
+  dokumentasikan pemisahan konfigurasi database Vercel dengan Docker lokal.
+
+### `v1.12.4` — 2026-12-14
+
+- `fix(profile):` hapus label akun yang sedang masuk dan gunakan gradient merah
+  pada tombol keluar dari profil admin.
+
+### `v1.12.3` — 2026-12-14
+
+- `fix(layout):` selaraskan lebar footer dengan kolom konten utama pada desktop,
+  laptop, dan tablet agar tidak tertutup panel chatbot.
+
+### `v1.12.2` — 2026-12-14
+
+- `fix(layout):` pertahankan chatbot admin di sisi kanan saat konten halaman
+  berganti dan discroll; batasi footer ke kolom konten utama.
+
+### `v1.12.1` — 2026-12-14
+
+- `fix(layout):` batasi panel chatbot pada area data agar berhenti sebelum footer
+  saat halaman discroll.
+
+### `v1.12.0` — 2026-12-14
+
+- `feat(history):` pindahkan riwayat aktivitas ke halaman admin dan tampilkan
+  100 perintah/pesan Telegram terbaru dengan pratinjau yang menyamarkan data
+  sensitif.
+
+### `v1.11.8` — 2026-12-14
+
+- `feat(profile):` tampilkan popover profil admin ringkas dari avatar sidebar
+  dengan username, role Admin, dan aksi keluar.
+
+### `v1.11.7` — 2026-12-14
+
+- `fix(admin):` rotasikan hingga lima Gemini API key untuk chatbot admin,
+  coba key cadangan saat kuota/kredensial bermasalah, dan tampilkan error
+  yang ramah tanpa membocorkan detail provider.
+
+### `v1.11.6` — 2026-12-14
+
+- `fix(form):` validasi format dan batas input data pelanggan pada form serta
+  API, termasuk nomor telepon, nama, status, kode, dan nilai numerik.
+
+### `v1.11.5` — 2026-12-14
+
+- `fix(ui):` beri jarak yang cukup pada panah dropdown status layanan
+  pada formulir pelanggan.
+
+### `v1.11.4` — 2026-12-14
+
+- `fix(ui):` gunakan sapaan chatbot yang ditujukan kepada Admin individual
+  dan besarkan teks footer agar lebih mudah dibaca.
+
+### `v1.11.3` — 2026-12-14
+
+- `fix(layout):` buat panel chatbot tetap benar-benar fixed pada viewport
+  desktop tanpa menutupi tabel pelanggan, dengan fallback responsif di mobile.
+
+### `v1.11.2` — 2026-12-14
+
+- `fix(layout):` pertahankan navbar di atas saat halaman discroll, tambahkan
+  garis pemisah footer, dan sesuaikan latar status layanan pada mode gelap.
+
+### `v1.11.1` — 2026-12-14
+
+- `docs(ui):` tampilkan kredit Ajidev dan Yandev, copyright 2026, serta status
+  Prototype pada footer responsif dashboard.
+
+### `v1.11.0` — 2026-12-14
+
+- `feat(theme):` tambahkan mode gelap/terang yang dapat dipilih pengguna,
+  disimpan pada browser, dan bertransisi dengan halus.
+
+### `v1.10.27` — 2026-12-14
+
+- `fix(responsive):` tempatkan tombol Ubah dan Hapus pada baris bawah kartu
+  data pelanggan khusus layar mobile dengan lebar aksi yang lebih jelas.
+
+### `v1.10.26` — 2026-12-14
+
+- `fix(ui):` hilangkan label berulang "Data pelanggan" pada bagian hero
+  karena judul halaman sudah tersedia pada navbar.
+
+### `v1.10.25` — 2026-12-14
+
+- `fix(layout):` kembalikan chatbot ke kolom grid sticky agar tetap di tempat
+  saat halaman discroll tanpa menutupi atau membelakangi data pelanggan.
+
+### `v1.10.24` — 2026-12-14
+
+- `fix(ui):` hapus tombol pencarian dan asisten pada sidebar serta tombol
+  pengaturan pada navbar agar navigasi panel admin tetap sederhana.
+
+### `v1.10.23` — 2026-12-14
+
+- `fix(layout):` jadikan panel chatbot admin benar-benar fixed pada viewport
+  desktop agar tidak berpindah atau bisa discroll bersama halaman.
+
+### `v1.10.22` — 2026-12-14
+
+- `feat(ui):` gunakan library toast Sonner untuk pemberitahuan sistem
+  bergaya Gemini yang muncul di kiri bawah pada desktop dan mobile.
+
+### `v1.10.21` — 2026-12-14
+
+- `fix(layout):` buat panel chatbot tetap melekat saat data pelanggan discroll,
+  dan tampilkan chatbot paling atas dengan tabel pelanggan di bawah pada tablet/mobile.
+
+### `v1.10.20` — 2026-12-14
+
+- `feat(ui):` tambahkan pemberitahuan pop-up bergaya Gemini untuk aksi
+  pengguna, status sukses/error/informasi, serta dialog konfirmasi hapus
+  pelanggan tanpa popup browser bawaan.
+
+### `v1.10.19` — 2026-12-14
+
+- `fix(ui):` hilangkan logo Gemini pada isi pesan agar ruang percakapan lebih lebar,
+  gunakan warna teks abu-abu lembut, dan buat modal tambah/ubah layar penuh
+  dengan teks serta field lebih besar pada perangkat mobile.
+
+### `v1.10.18` — 2026-12-14
+
+- `fix(ui):` gunakan placeholder bergaya standar industri pada chatbot dan modal
+  tambah/ubah pelanggan, serta samakan warna tombol Batal dengan gaya netral.
+
+### `v1.10.17` — 2026-12-14
+
+- `fix(ui):` buat tombol pengaturan, pencarian, dan asisten pada panel admin
+  memiliki fungsi navigasi yang jelas serta responsifkan modal tambah/ubah
+  pelanggan untuk layar tablet dan mobile.
+
+### `v1.10.16` — 2026-12-14
+
+- `fix(chat):` tampilkan riwayat chatbot seperti percakapan standar dengan
+  jawaban Gemini di kiri dan pesan pengguna di kanan.
+
+### `v1.10.15` — 2026-12-14
+
+- `fix(chat):` tampilkan pesan pengguna segera, indikator pemuatan pada tombol kirim,
+  dan animasi tiga titik saat chatbot admin sedang menjawab.
+
+### `v1.10.14` — 2026-12-14
+
+- `fix(responsive):` perbaiki tata letak tablet/mobile pada header, statistik,
+  tabel, panel chatbot, tombol aksi, dan dialog pelanggan.
+
+### `v1.10.13` — 2026-12-14
+
+- `fix(ui):` sederhanakan sambutan awal chatbot Telegram menjadi lima tugas
+  pengelolaan data tanpa percakapan umum atau contoh perintah.
+
+### `v1.10.12` — 2026-12-14
+
+- `fix(ui):` ubah sambutan awal chatbot Telegram menjadi daftar bernomor agar
+  kemampuan pencarian, penambahan, perubahan, penghapusan, dan Excel mudah dibaca.
+
+### `v1.10.11` — 2026-12-14
+
+- `fix(gemini):` perkuat deteksi model tidak tersedia pada SDK Telegram
+  agar fallback dapat dijalankan meskipun bentuk status error berbeda.
+
+### `v1.10.10` — 2026-12-14
+
+- `fix(gemini):` paksa client Telegram memakai API `v1beta` dan tambahkan
+  fallback model apabila model pilihan tidak tersedia untuk key tertentu.
+
+### `v1.10.9` — 2026-12-14
+
+- `fix(ui):` ubah sambutan awal chatbot admin menjadi daftar bernomor agar
+  kemampuan pengelolaan pelanggan dan pengaturan lebih mudah dibaca.
+
+### `v1.10.8` — 2026-12-14
+
+- `fix(theme):` samakan desain tombol Ubah dengan Tambah dan tombol Keluar
+  dengan tombol Hapus menggunakan gradient vertikal.
+
+### `v1.10.7` — 2026-12-14
+
+- `fix(ui):` tambahkan penjelasan kemampuan admin pada sambutan awal chatbot,
+  mencakup pengelolaan pelanggan dan pengaturan aplikasi yang diizinkan.
+
+### `v1.10.6` — 2026-12-14
+
+- `fix(ui):` ganti istilah teknis pada frontend admin dengan bahasa yang ramah
+  bagi pengguna, tanpa mengubah nama kunci pengaturan internal.
+
+### `v1.10.5` — 2026-12-14
+
+- `fix(ui):` besarkan font dan perbaiki responsivitas tabel pada laptop/mobile.
+- `fix(theme):` gunakan gradient vertikal pada seluruh tombol utama dan aksi.
+
+### `v1.10.4` — 2026-12-14
+
+- `fix(admin):` perjelas placeholder dan panel chatbot admin agar daftar tugas
+  pengelolaan environment dapat dipahami langsung pengguna.
+
+### `v1.10.3` — 2026-12-14
+
+- `fix(prompt):` samakan gaya percakapan chatbot frontend dengan chatbot backend,
+  tetapi batasi tujuannya pada pengelolaan environment khusus admin.
 
 ### `v1.10.2` — 2026-12-14
 

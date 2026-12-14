@@ -146,10 +146,23 @@ docker compose restart client bot
 
 Untuk deployment Vercel:
 
-1. Siapkan MySQL publik atau MySQL Docker yang dapat dijangkau dari Vercel.
-2. Tambahkan `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, dan `DB_NAME`
-   sebagai environment variable project Vercel.
-3. Deploy folder `frontend` sebagai project Next.js.
+1. Gunakan preset **Next.js**, root directory `frontend`, dan output directory
+   default Next.js (jangan set ke `dist`).
+2. Siapkan MySQL terkelola/remote yang dapat dijangkau dari server Vercel.
+   `localhost` dan hostname Compose `mysql` hanya berlaku di jaringan lokal
+   dan tidak dapat dipakai dari Vercel.
+3. Tambahkan `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`,
+   `ADMIN_USERNAME`, `ADMIN_PASSWORD`, dan `ADMIN_SESSION_SECRET` pada
+   **Project Settings → Environment Variables**. Tambahkan juga
+   `GEMINI_API_KEY_1` sampai `GEMINI_API_KEY_5` jika chatbot admin digunakan.
+4. Deploy folder `frontend` sebagai project Next.js. Perubahan environment
+   Vercel dikelola dari dashboard dan baru aktif setelah redeploy; chatbot
+   admin hanya dapat mengubah file `.env` pada Docker lokal.
+
+Docker lokal tetap menggunakan database Compose (`DB_HOST=mysql`) dan file
+`.env` di root proyek. Nilai database Vercel dan Docker dapat berbeda; jika
+keduanya harus menampilkan data yang sama, keduanya perlu diarahkan ke database
+remote yang sama dan dapat dijangkau dengan aman dari masing-masing lingkungan.
 
 Periksa status container dan log:
 
@@ -256,62 +269,12 @@ Telegram, username (jika ada), jenis aksi, ID baris terkait, hasil (`success`,
 `failed`, atau `denied`), serta waktu. Aksi yang sedang diproses dapat berstatus
 `started`. Riwayat mencakup operasi data, perintah `/start` dan `/reset`, serta
 pesan biasa dengan aksi `message` dan akses yang ditolak. Isi pesan Telegram
-dan nilai field pelanggan tidak disimpan.
-Shortcut menampilkan waktu dalam WIB dan membedakan `Telegram ID` pelaku dari
-`target ID` baris pelanggan. Riwayat aktivitas hanya tersimpan di MySQL dan
-dibaca melalui `riwayat.py`; `docker compose logs` tetap terpisah untuk log
-runtime aplikasi.
-
-Shortcut untuk menampilkan 20 aktivitas terbaru (default):
-
-```bash
-docker compose exec -T bot python riwayat.py
-```
-
-Untuk menampilkan aktivitas paling lama terlebih dahulu:
-
-```bash
-docker compose exec -T bot python riwayat.py --order terlama
-```
-
-Atur jumlah baris, misalnya 50:
-
-```bash
-docker compose exec -T bot python riwayat.py --order terbaru --limit 50
-```
-
-Untuk terus mengikuti aktivitas baru tanpa mengulang perintah, gunakan:
-
-```bash
-docker compose exec -T bot python riwayat.py --follow
-```
-
-Opsi `-f` juga bisa digunakan sebagai singkatan. Aktivitas baru diperiksa
-setiap dua detik; tekan `Ctrl+C` untuk berhenti. `--follow` menampilkan
-aktivitas terbaru terlebih dahulu dan tidak dapat digabung dengan
-`--order terlama`.
-
-Untuk melihat 100 aktivitas terbaru, buka klien MySQL di container:
-
-```bash
-docker compose exec mysql mysql -uroot -p
-```
-
-Masukkan password MySQL saat diminta, lalu jalankan query berikut. Ganti
-`nama_database` dengan nilai `DB_NAME` dari `.env`:
-
-```sql
-USE nama_database;
-
-SET time_zone = '+00:00';
-
-SELECT CONVERT_TZ(created_at, '+00:00', '+07:00') AS created_at_wib,
-       telegram_user_id, telegram_name, telegram_username,
-       action, target_id, outcome
-FROM activity_log
-ORDER BY created_at DESC
-LIMIT 100;
-```
+tidak disimpan utuh. Pratinjau pesan/perintah disimpan maksimal 500 karakter
+setelah penyamaran nomor telepon, email, dan token. Nilai field pelanggan tidak
+disertakan dalam pratinjau. Halaman admin **Riwayat Pelanggan** menampilkan 100
+aktivitas terbaru dalam waktu WIB dan membedakan `Telegram ID` pelaku dari
+`target ID` baris pelanggan. Riwayat disimpan tanpa batas waktu di MySQL;
+`docker compose logs` tetap terpisah untuk log runtime.
 
 ## Rotasi Gemini API key
 

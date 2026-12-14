@@ -154,6 +154,14 @@ def initialize_database() -> None:
             ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 "
             "COLLATE=utf8mb4_unicode_ci"
         )
+        cursor.execute(
+            "SHOW COLUMNS FROM `activity_log` LIKE 'command_preview'"
+        )
+        if cursor.fetchone() is None:
+            cursor.execute(
+                "ALTER TABLE `activity_log` "
+                "ADD COLUMN `command_preview` VARCHAR(500) NULL AFTER `action`"
+            )
         conn.commit()
     except Exception:
         conn.rollback()
@@ -183,19 +191,21 @@ def start_activity(
     telegram_username: str | None,
     action: str,
     target_id: int | None = None,
+    command_preview: str | None = None,
 ) -> int:
-    """Persist an activity attempt before executing its operation."""
+    """Persist an activity attempt and optional redacted command preview."""
     with _connection_cursor() as (conn, cursor):
         cursor.execute(
             "INSERT INTO `activity_log` "
             "(`telegram_user_id`, `telegram_name`, `telegram_username`, "
-            "`action`, `target_id`, `outcome`) "
-            "VALUES (%s, %s, %s, %s, %s, 'started')",
+            "`action`, `command_preview`, `target_id`, `outcome`) "
+            "VALUES (%s, %s, %s, %s, %s, %s, 'started')",
             (
                 telegram_user_id,
                 telegram_name,
                 telegram_username,
                 action,
+                command_preview,
                 target_id,
             ),
         )
@@ -231,8 +241,9 @@ def record_activity(
     action: str,
     outcome: str,
     target_id: int | None = None,
+    command_preview: str | None = None,
 ) -> None:
-    """Persist a completed command or an access-denied activity."""
+    """Persist activity metadata and an optional redacted command preview."""
     if outcome not in {"success", "failed", "denied"}:
         raise ValueError("Activity outcome must be success, failed, or denied.")
 
@@ -240,13 +251,14 @@ def record_activity(
         cursor.execute(
             "INSERT INTO `activity_log` "
             "(`telegram_user_id`, `telegram_name`, `telegram_username`, "
-            "`action`, `target_id`, `outcome`) "
-            "VALUES (%s, %s, %s, %s, %s, %s)",
+            "`action`, `command_preview`, `target_id`, `outcome`) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
             (
                 telegram_user_id,
                 telegram_name,
                 telegram_username,
                 action,
+                command_preview,
                 target_id,
                 outcome,
             ),
@@ -268,7 +280,7 @@ def get_recent_activity(
         cursor.execute("SET time_zone = '+00:00'")
         cursor.execute(
             "SELECT `id`, `created_at`, `telegram_user_id`, `telegram_name`, "
-            "`telegram_username`, `action`, `target_id`, `outcome` "
+            "`telegram_username`, `action`, `command_preview`, `target_id`, `outcome` "
             f"FROM `activity_log` ORDER BY `id` {direction} LIMIT %s",
             (limit,),
         )
@@ -306,7 +318,7 @@ def get_activity_updates(
         cursor.execute("SET time_zone = '+00:00'")
         cursor.execute(
             "SELECT `id`, `created_at`, `telegram_user_id`, `telegram_name`, "
-            "`telegram_username`, `action`, `target_id`, `outcome` "
+            "`telegram_username`, `action`, `command_preview`, `target_id`, `outcome` "
             "FROM `activity_log` "
             f"WHERE ({' OR '.join(conditions)}) "
             "ORDER BY `id` ASC LIMIT %s",

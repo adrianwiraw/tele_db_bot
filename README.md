@@ -12,15 +12,11 @@ Chatbot Telegram berbasis **Python**, **Google Gemini (`google-genai`)**, dan **
 - **Pencarian & Filter Cerdas (`cari_data`):** Mencari dengan pencocokan parsial pada kolom-kolom workbook seperti `NAMA`, `NOTEL`, `STO`, dan `ASSET_STATUS`.
 - **Operasi CRUD (`tambah_data`, `update_data`, `hapus_data`):** Mendukung pengisian field sebagian atau seluruh 23 kolom; field yang tidak diberikan saat tambah menjadi `NULL`, sedangkan update hanya mengubah field yang diberikan.
 - **Baca & hapus data:** Filter baca bersifat parsial; tanpa filter, bot membaca semua baris. Penghapusan hanya untuk satu baris berdasarkan ID dan memerlukan konfirmasi—tidak tersedia penghapusan massal.
-- **Riwayat aktivitas Telegram:** Mencatat ID/nama pengguna, aksi, ID baris
-  terkait, hasil, dan waktu ke tabel MySQL `activity_log`, termasuk pesan
-  biasa (`message`), aktivitas tool, kegagalan, dan akses ditolak; isi pesan
-  dan nilai pelanggan tidak dicatat. Riwayat aktivitas hanya di MySQL dan
-  terpisah dari `docker compose logs`, yang digunakan untuk log runtime
-  aplikasi. Jalankan
-  `docker compose exec -T bot python riwayat.py` untuk melihat urutan terbaru
-  atau tambahkan `--order terlama`. Tambahkan `--follow` untuk mengikuti
-  aktivitas baru tanpa mengulang perintah.
+- **Riwayat aktivitas Telegram:** Halaman admin menampilkan 100 aktivitas
+  terbaru beserta waktu WIB, identitas pengguna, hasil, dan cuplikan pesan/
+  perintah Telegram. Cuplikan dibatasi 500 karakter dan menyamarkan nomor
+  telepon, email, serta token. Data tersimpan tanpa batas waktu di MySQL
+  `activity_log`; log runtime tetap tersedia melalui `docker compose logs`.
 - **Ekspor ke Excel (`export_ke_excel`):** Saat pengguna meminta ekspor atau menampilkan rekap dalam file Excel, bot membuat tabel `pelanggan` menjadi file `.xlsx` lalu mengirimnya sebagai lampiran Telegram.
 - **Impor Excel:** Saat pengguna ingin mengimpor atau memperbarui data dari Excel, pengguna mengirim file `.xlsx` sebagai lampiran dokumen Telegram. Baris dengan `id` yang sudah ada diperbarui, sedangkan baris tanpa `id` atau dengan `id` baru ditambahkan sebagai baris baru. Nilai kosong tidak menimpa data lama, dan duplikat ID ditolak.
 - **Kontrol Akses Whitelist:** Membatasi penggunaan bot hanya untuk Telegram User ID yang terdaftar di `ALLOWED_USER_IDS`.
@@ -32,13 +28,16 @@ Chatbot Telegram berbasis **Python**, **Google Gemini (`google-genai`)**, dan **
   pencarian, CRUD, serta chatbot admin pada `http://127.0.0.1:3000`.
   Seluruh dashboard dan API data dilindungi login berbasis sesi HTTP-only;
   chatbot admin dapat menampilkan daftar environment yang disamarkan dan
-  memperbarui kunci environment yang diizinkan.
+  memperbarui kunci environment yang diizinkan saat berjalan di Docker.
+  Pada Vercel, environment dikelola melalui pengaturan project Vercel dan
+  perubahan memerlukan redeploy.
   Pengaturan akses menggunakan `ADMIN_USERNAME`, `ADMIN_PASSWORD`, dan
   `ADMIN_SESSION_SECRET`.
   Frontend dan API dijalankan sepenuhnya oleh Next.js/TypeScript. Untuk Docker,
-  Next.js terhubung langsung ke MySQL melalui jaringan Compose. Untuk Vercel,
-  set `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, dan `DB_NAME` ke MySQL
-  yang dapat dijangkau dari internet.
+  Next.js terhubung ke MySQL melalui jaringan Compose. Untuk Vercel, atur
+  `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, dan kredensial
+  admin pada environment project ke MySQL yang dapat dijangkau Vercel;
+  `localhost` dan hostname Compose `mysql` tidak dapat dijangkau dari Vercel.
 
 ---
 

@@ -60,7 +60,13 @@ if not gemini_api_keys:
         "di environment / file .env"
     )
 
-gemini_clients = [genai.Client(api_key=api_key) for api_key in gemini_api_keys]
+gemini_clients = [
+    genai.Client(
+        api_key=api_key,
+        http_options={"api_version": "v1beta"},
+    )
+    for api_key in gemini_api_keys
+]
 gemini_client_cycle = itertools.cycle(gemini_clients)
 
 # Daftar Telegram User ID yang diizinkan
@@ -158,10 +164,54 @@ def _remember_user(user) -> None:
         user_identities[user.id] = _identity_for_user(user)
 
 
-def _record_activity_safely(user, action: str, outcome: str) -> None:
+def _redact_command_preview(text: str | None) -> str | None:
+    if not text:
+        return None
+
+    preview = text[:2_000]
+    preview = re.sub(
+        r"(?i)\b(?:api[\s_-]?key|token|password|passwd|secret|db_password)"
+        r"\s*[:=]\s*(['\"]?)[^\s,'\"]+\1",
+        "[rahasia disamarkan]",
+        preview,
+    )
+    preview = re.sub(
+        r"\b\d{6,}:[A-Za-z0-9_-]{20,}\b|AIza[0-9A-Za-z_-]{20,}",
+        "[token disamarkan]",
+        preview,
+    )
+    preview = re.sub(
+        r"(?i)\b(?:bearer\s+|gh[pousr]_)[A-Za-z0-9._~+/-]{20,}|"
+        r"github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|"
+        r"xox[baprs]-[A-Za-z0-9-]{10,}|ya29\.[A-Za-z0-9._-]{20,}",
+        "[token disamarkan]",
+        preview,
+    )
+    preview = re.sub(
+        r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+        "[email disamarkan]",
+        preview,
+    )
+    preview = re.sub(
+        r"(?<!\w)(?:\+?62[\s().-]*|0)8(?:[\s().-]*\d){8,13}(?!\w)",
+        "[nomor disamarkan]",
+        preview,
+    )
+    preview = re.sub(r"\s+", " ", preview).strip()
+    return preview[:500] or None
+
+
+def _record_activity_safely(
+    user, action: str, outcome: str, command_text: str | None = None
+) -> None:
     identity = _identity_for_user(user)
     try:
-        record_activity(**identity, action=action, outcome=outcome)
+        record_activity(
+            **identity,
+            action=action,
+            outcome=outcome,
+            command_preview=_redact_command_preview(command_text),
+        )
     except Exception:
         logger.exception(
             "Could not persist Telegram activity (action=%s, user_id=%s).",
@@ -245,7 +295,7 @@ def _audited_tool(function, user_id: int):
     return execute
 
 
-def create_new_chat(user_id: int):
+def create_new_chat(user_id: int, model_name: str = GEMINI_MODEL):
     client = next(gemini_client_cycle)
     config = types.GenerateContentConfig(
         system_instruction=SYSTEM_INSTRUCTION,
@@ -253,7 +303,7 @@ def create_new_chat(user_id: int):
         temperature=0.3,
     )
     return client.chats.create(
-        model=GEMINI_MODEL,
+        model=model_name,
         config=config,
     )
 
@@ -273,7 +323,8 @@ def format_telegram_html(text: str) -> str:
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if not is_authorized(user.id if user else None):
-        _record_activity_safely(user, "start", "denied")
+        command = update.message.text if update.message else None
+        _record_activity_safely(user, "start", "denied", command)
         if update.message:
             await update.message.reply_text(
                 "⛔ Akses ditolak. ID Anda tidak terdaftar."
@@ -282,22 +333,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     _remember_user(user)
     user_chats[user.id] = create_new_chat(user.id)
-    _record_activity_safely(user, "start", "success")
+    command = update.message.text if update.message else "/start"
+    _record_activity_safely(user, "start", "success", command)
 
     help_text = (
-        "Selamat datang! Saya siap menemani obrolan dan membantu menyelesaikan "
-        "pengelolaan data pelanggan.\n\n"
-        "Bapak/Ibu juga boleh menyapa, bertanya umum, atau meminta bantuan "
-        "menjelaskan sesuatu. Beberapa contoh tugas yang dapat disampaikan:\n"
-        "- “Cari pelanggan bernama AA”\n"
-        "- “Cari NOTEL 14000000001 dengan status Active”\n"
-        "- “Tambah pelanggan bernama Rina, NOTEL 08112233, STO PATI, status Active”\n"
-        "- “Ubah alamat baris ID 2 menjadi Jalan Baru”\n"
-        "- “Hapus data pelanggan ID 2”\n"
-        "- “Kirimkan data pelanggan dalam file Excel”\n\n"
-        "Untuk pembaruan atau penambahan melalui Excel, silakan lampirkan "
-        "workbook `.xlsx`. Data dengan ID yang sudah ada akan diperbarui, "
-        "sedangkan data baru akan ditambahkan."
+        "Selamat datang, Bapak/Ibu! Saya siap membantu pengelolaan data pelanggan.\n\n"
+        "Yang dapat Bapak/Ibu lakukan:\n"
+        "1. Mencari pelanggan berdasarkan nama, nomor telepon, lokasi, atau status layanan.\n"
+        "2. Menambah data pelanggan baru.\n"
+        "3. Memperbarui data pelanggan berdasarkan nomor ID.\n"
+        "4. Menghapus satu data pelanggan setelah konfirmasi.\n"
+        "5. Membuat file Excel atau mengirim workbook `.xlsx` untuk menambah dan memperbarui data."
     )
     await update.message.reply_text(help_text, parse_mode="Markdown")
 
@@ -305,14 +351,16 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def reset_chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if not is_authorized(user.id if user else None):
-        _record_activity_safely(user, "reset", "denied")
+        command = update.message.text if update.message else None
+        _record_activity_safely(user, "reset", "denied", command)
         if update.message:
             await update.message.reply_text("⛔ Akses ditolak.")
         return
 
     _remember_user(user)
     user_chats[user.id] = create_new_chat(user.id)
-    _record_activity_safely(user, "reset", "success")
+    command = update.message.text if update.message else "/reset"
+    _record_activity_safely(user, "reset", "success", command)
     await update.message.reply_text("🔄 Sesi percakapan telah direset.")
 
 
@@ -320,7 +368,9 @@ async def handle_excel_upload(update: Update, context: ContextTypes.DEFAULT_TYPE
     user = update.effective_user
     message = update.message
     if user is None or not is_authorized(user.id):
-        _record_activity_safely(user, "import_excel", "denied")
+        _record_activity_safely(
+            user, "import_excel", "denied", message.caption if message else None
+        )
         if message:
             await message.reply_text("⛔ Akses ditolak.")
         return
@@ -335,7 +385,11 @@ async def handle_excel_upload(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     try:
         identity = user_identities[user.id]
-        activity_id = start_activity(**identity, action="import_excel")
+        activity_id = start_activity(
+            **identity,
+            action="import_excel",
+            command_preview=_redact_command_preview(message.caption),
+        )
 
         filename = document.file_name or ""
         if os.path.splitext(filename)[1].lower() != ".xlsx":
@@ -404,7 +458,8 @@ async def handle_excel_upload(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if not is_authorized(user.id if user else None):
-        _record_activity_safely(user, "message", "denied")
+        command = update.message.text if update.message and update.message.text else None
+        _record_activity_safely(user, "message", "denied", command)
         if update.message:
             await update.message.reply_text("⛔ Akses ditolak.")
         return
@@ -421,7 +476,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "Data dengan ID yang sudah ada akan diperbarui, "
             "sedangkan data baru akan ditambahkan."
         )
-        _record_activity_safely(user, "message", "success")
+        _record_activity_safely(user, "message", "success", user_text)
         return
 
     chat_session = get_or_create_chat(user.id)
@@ -435,7 +490,28 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     try:
         user_tool_calls[user.id] = []
-        response = chat_session.send_message(user_text)
+        try:
+            response = chat_session.send_message(user_text)
+        except Exception as send_error:
+            status_code = getattr(send_error, "status", None)
+            if status_code is None:
+                status_code = getattr(send_error, "status_code", None)
+            is_model_error = (
+                isinstance(status_code, int) and status_code == 404
+            ) or "NOT_FOUND" in str(send_error)
+            if not is_model_error:
+                raise
+            fallback_model = "gemini-flash-latest"
+            if GEMINI_MODEL == fallback_model:
+                fallback_model = "gemini-2.5-flash"
+            logger.warning(
+                "Model %s tidak tersedia, mencoba %s.",
+                GEMINI_MODEL,
+                fallback_model,
+            )
+            chat_session = create_new_chat(user.id, fallback_model)
+            user_chats[user.id] = chat_session
+            response = chat_session.send_message(user_text)
         reply_text = response.text or "Permintaan Bapak/Ibu sudah selesai."
         export_succeeded = any(
             action == "export_ke_excel" and succeeded
@@ -443,16 +519,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         export_file_exists = export_succeeded and os.path.isfile(excel_file)
 
-        export_claim = re.search(
-            r"\b(file|excel|xlsx|export|ekspor|laporan)\b",
-            reply_text,
-            flags=re.IGNORECASE,
-        ) and re.search(
-            r"\b(berhasil|sukses|sudah|telah|dikirim|terlampir|diunduh)\b",
-            reply_text,
-            flags=re.IGNORECASE,
-        )
-        if not export_file_exists and export_claim:
+        if export_succeeded and not export_file_exists:
             reply_text = (
                 "Mohon maaf, file Excel belum dapat disiapkan. "
                 "Silakan ulangi permintaan, Bapak/Ibu."
@@ -476,10 +543,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
             os.remove(excel_file)
 
-        _record_activity_safely(user, "message", "success")
+        _record_activity_safely(user, "message", "success", user_text)
 
     except Exception:
-        _record_activity_safely(user, "message", "failed")
+        _record_activity_safely(user, "message", "failed", user_text)
         logger.exception("Gagal memproses pesan user")
         await update.message.reply_text(
             "Mohon maaf, permintaan Bapak/Ibu belum dapat diproses. "

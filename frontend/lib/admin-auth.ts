@@ -25,15 +25,20 @@ export function createSession(username: string) {
   return `${payload}.${signature}`;
 }
 
-export function isAuthenticated(request: NextRequest) {
+export function getAuthenticatedUsername(request: NextRequest): string | null {
   const session = request.cookies.get(COOKIE_NAME)?.value;
-  if (!session || !sessionSecret()) return false;
+  if (!session || !sessionSecret()) return null;
   const parts = session.split(".");
-  if (parts.length !== 3) return false;
+  if (parts.length !== 3) return null;
   const [username, expiresText, signature] = parts;
   const payload = `${username}.${expiresText}`;
   const expected = createHmac("sha256", sessionSecret()).update(payload).digest("base64url");
-  if (signature.length !== expected.length) return false;
-  if (!timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) return false;
-  return Number(expiresText) > Date.now();
+  if (signature.length !== expected.length) return null;
+  if (!timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) return null;
+  if (Number(expiresText) <= Date.now()) return null;
+  return username;
+}
+
+export function isAuthenticated(request: NextRequest) {
+  return getAuthenticatedUsername(request) !== null;
 }

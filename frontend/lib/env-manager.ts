@@ -19,6 +19,22 @@ export const editableEnvKeys = [
 
 export type EditableEnvKey = (typeof editableEnvKeys)[number];
 
+export const envLabels: Record<EditableEnvKey, string> = {
+  TELEGRAM_BOT_TOKEN: "Kunci akses bot Telegram",
+  GEMINI_API_KEY_1: "Kunci asisten Gemini 1",
+  GEMINI_API_KEY_2: "Kunci asisten Gemini 2",
+  GEMINI_API_KEY_3: "Kunci asisten Gemini 3",
+  GEMINI_API_KEY_4: "Kunci asisten Gemini 4",
+  GEMINI_API_KEY_5: "Kunci asisten Gemini 5",
+  GEMINI_MODEL: "Model asisten Gemini",
+  ALLOWED_USER_IDS: "Daftar pengguna Telegram",
+  DB_HOST: "Lokasi penyimpanan data",
+  DB_PORT: "Nomor layanan penyimpanan",
+  DB_USER: "Nama akun penyimpanan",
+  DB_PASSWORD: "Kata sandi penyimpanan",
+  DB_NAME: "Nama penyimpanan",
+};
+
 function envPath() {
   return process.env.TELE_DB_ENV_PATH
     || (process.cwd() === "/app" ? "/app/.env" : path.resolve(process.cwd(), "../.env"));
@@ -64,6 +80,7 @@ export async function listEditableEnv(maskSecrets = true) {
     const isSecret = /TOKEN|PASSWORD|API_KEY/.test(key);
     return {
       key,
+      label: envLabels[key],
       value: maskSecrets && isSecret && value
         ? `${value.slice(0, 4)}${"•".repeat(Math.min(12, value.length - 4))}`
         : value,
