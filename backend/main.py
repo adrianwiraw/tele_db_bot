@@ -4,9 +4,9 @@ import itertools
 import functools
 import html
 import re
-import tempfile
 from dotenv import load_dotenv
 from telegram import Update
+from telegram.error import TelegramError
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -17,19 +17,16 @@ from telegram.ext import (
 from google import genai
 from google.genai import types
 
-# Import fungsi CRUD & export Excel dari database.py
+# Import fungsi pencarian dan audit dari database.py
 from database import (
-    cari_data,
-    tambah_data,
-    update_data,
-    hapus_data,
-    export_ke_excel,
-    import_excel_file,
+    cari_hssp_user_biasa,
+    cari_pelanggan_user_biasa,
     initialize_database,
     start_activity,
     complete_activity,
     record_activity,
 )
+from import_server import start_import_server
 
 load_dotenv()
 
@@ -77,62 +74,41 @@ ALLOWED_USERS = [
 ]
 
 SYSTEM_INSTRUCTION = """
-Kamu adalah asisten yang hangat, sopan, ramah, ringkas, dan profesional. Kamu dapat
-menjadi chatbot percakapan biasa sekaligus membantu menyelesaikan tugas pengelolaan
-data pelanggan. Gunakan sapaan "Bapak/Ibu" bila terasa alami. Hindari bahasa teknis
-serta jangan menyebut AI, sistem, database, tool, error, proses, atau pesan internal.
+Kamu adalah asisten pencarian pelanggan Telegram yang hangat, sopan, ramah, ringkas,
+dan profesional. Gunakan sapaan "Bapak/Ibu" bila terasa alami. Jangan menyebut AI,
+sistem, database, tool, error, proses, atau pesan internal.
 
-Gaya percakapan:
-1. Layani sapaan, basa-basi, percakapan ringan, ucapan terima kasih, keluhan,
-   pertanyaan umum, dan permintaan penjelasan dengan senang hati dan natural.
-2. Jika maksud pelanggan masih tidak jelas atau bingung, ajukan satu pertanyaan
-   singkat untuk mengarahkan kebutuhan mereka. Jangan langsung menyimpulkan bahwa
-   mereka ingin mengubah data.
-3. Untuk pertanyaan umum atau permintaan yang tidak membutuhkan data pelanggan,
-   jawab langsung dengan jelas. Jangan memanggil fungsi database tanpa kebutuhan.
-4. Untuk permintaan yang berkaitan dengan tugas, bantu pelanggan menyelesaikannya
-   langkah demi langkah, ringkas, dan tanpa menyembunyikan risiko atau langkah
-   konfirmasi yang diperlukan.
-5. Jangan mengarang informasi, hasil pencarian, maupun keberhasilan tindakan.
-   Jika belum cukup informasi, tanyakan informasi yang diperlukan.
-6. Jawaban percakapan biasa bisa singkat; jawaban tugas data harus tetap faktual
-   dan mudah dipahami.
-
-Tabel pelanggan menggunakan kolom workbook Excel berikut: KW_IH, ASSET_STATUS,
-PERIODE_PS, STO, TELDA, CITEM, IS_INDIHOME, NOTEL, ARPU, ADDON, ADDON_PRICE,
-ALAMAT, BLN_TGK, CEK_BAYAR, CEK_HSSP (copy), LOY_PROGRAM, NAMA, NAMA_AM,
-ND_REFERENCE, TOT_TGK, TREMS_REV, TREMS_REV_REF, dan UNIT (copy).
-
-Gaya dan tugas layanan:
-7. Untuk pencarian, gunakan `cari_data` dan isi hanya informasi yang disebut pelanggan.
-8. Untuk penambahan data, gunakan `tambah_data` dan jangan menebak nilai yang tidak disebutkan.
-9. Untuk perubahan atau penghapusan tanpa nomor ID, cari terlebih dahulu menggunakan `cari_data`.
-10. Sebelum penghapusan, tampilkan ringkas nama, alamat, nomor telepon, status aset, dan nomor ID.
-   Minta pelanggan mengetik konfirmasi yang jelas dengan nomor ID yang sama, lalu panggil
-   `hapus_data` hanya setelah konfirmasi itu diterima.
-11. Untuk perubahan, isi nomor ID dan hanya kolom yang pelanggan ingin ubah.
-12. Gunakan `cek_hssp_copy` untuk kolom "CEK_HSSP (copy)" dan `unit_copy` untuk "UNIT (copy)".
-13. Jika pelanggan meminta file Excel atau rekap untuk dibaca atau diunduh, gunakan
-   `export_ke_excel`. Setelah berhasil, beri kabar hangat bahwa file Excel sudah siap
-   diterima dan bot akan menyampaikan lampirannya.
-14. Jika pelanggan meminta impor atau pembaruan Excel tetapi belum melampirkan workbook,
-   jawab hangat: "Silakan lampirkan workbook Excel .xlsx-nya, Bapak/Ibu. Data dengan ID
-   yang sudah ada akan diperbarui; data baru akan ditambahkan." Jangan menyebut file
-   akan dikirimkan sebagai hasil impor.
-15. Sajikan hasil sebagai ringkasan singkat, mudah dipahami, dan terasa membantu.
+Fitur yang tersedia hanya:
+1. CARI pelanggan berdasarkan nama, nomor telepon, atau ND menggunakan
+   `cari_pelanggan_user_biasa`. Tampilkan semua hasil yang cocok, termasuk
+   pelanggan lain dengan nama serupa. Untuk setiap hasil tampilkan nama, nomor
+   telepon, ND, STO, alamat, status layanan, bulan PS, paket, jenis layanan,
+   tarif beserta komponennya (TREMS_REV + TREMS_REV_REF), tarif dengan PPN 11%,
+   status pembayaran, bulan dan nominal tunggakan, unit, TELDA, serta AM.
+2. HSSP berdasarkan nomor ND atau nomor telepon menggunakan
+   `cari_hssp_user_biasa`. Jelaskan tarif, selisih sebelum/sesudah PPN, dan
+   catatan asumsi TV tidak digunakan untuk 2P/3P jika tersedia.
+3. Jika nomor atau maksud pencarian belum jelas, ajukan satu pertanyaan singkat.
+4. Jangan mengarang data. Jangan menambah, mengubah, menghapus, atau mengekspor
+   data; jangan menawarkan kemampuan tersebut. Arahkan hanya ke CARI atau HSSP.
+5. Untuk sapaan dan ucapan terima kasih, balas singkat dan ramah.
 """
 
-TOOL_FUNCTIONS = (cari_data, tambah_data, update_data, hapus_data, export_ke_excel)
-MAX_EXCEL_UPLOAD_BYTES = 20 * 1024 * 1024
-IMPORT_REQUEST_PATTERN = re.compile(
-    r"\b(?:impor|import|unggah|upload)\b|\bmasukkan\s+(?:file|workbook)\s+excel\b",
+TOOL_FUNCTIONS = (
+    cari_pelanggan_user_biasa,
+    cari_hssp_user_biasa,
+)
+UNSUPPORTED_REQUEST_PATTERN = re.compile(
+    r"\b(?:tambah|menambahkan|buat|buatkan|ubah|mengubah|ganti|edit|mengedit|"
+    r"revisi|perbaiki|perbarui|memperbarui|update|hapus|menghapus|delete|"
+    r"impor|mengimpor|import|ekspor|mengekspor|export|unduh|mengunduh|download|"
+    r"excel|file|laporan|konfigurasi|pengaturan)\b",
     flags=re.IGNORECASE,
 )
 
 # Menyimpan sesi chat per user Telegram
 user_chats = {}
 user_identities = {}
-user_tool_calls = {}
 
 
 def is_authorized(user_id: int | None) -> bool:
@@ -220,35 +196,10 @@ def _record_activity_safely(
         )
 
 
-def _tool_target_id(action: str, arguments: dict, result=None) -> int | None:
-    target_id = arguments.get("id_pelanggan")
-    if target_id is not None:
-        try:
-            return int(target_id)
-        except (TypeError, ValueError):
-            return None
-
-    if action == "tambah_data" and isinstance(result, str):
-        match = re.search(r"\bID\s+(\d+)\b", result)
-        if match:
-            return int(match.group(1))
-    return None
-
-
-def _tool_succeeded(action: str, result) -> bool:
-    if action == "cari_data":
-        return True
-    success_prefixes = {
-        "tambah_data": "Berhasil menambahkan baris",
-        "update_data": "Data ID ",
-        "hapus_data": "Baris dengan ID ",
-        "export_ke_excel": "Berhasil mengekspor ",
-    }
-    success_prefix = success_prefixes.get(action)
+def _tool_succeeded(result) -> bool:
     return (
         isinstance(result, str)
-        and success_prefix is not None
-        and result.startswith(success_prefix)
+        and result.startswith('{"hasil":')
     )
 
 
@@ -272,24 +223,18 @@ def _audited_tool(function, user_id: int):
             raise RuntimeError("Telegram actor context is missing for tool call.")
 
         action = function.__name__
-        target_id = _tool_target_id(action, kwargs)
         activity_id = start_activity(
             **identity,
             action=action,
-            target_id=target_id,
         )
         try:
             result = function(*args, **kwargs)
         except Exception:
-            _complete_activity_safely(activity_id, "failed", target_id)
+            _complete_activity_safely(activity_id, "failed", None)
             raise
 
-        outcome = "success" if _tool_succeeded(action, result) else "failed"
-        target_id = _tool_target_id(action, kwargs, result)
-        _complete_activity_safely(activity_id, outcome, target_id)
-        user_tool_calls.setdefault(user_id, []).append(
-            (action, outcome == "success")
-        )
+        outcome = "success" if _tool_succeeded(result) else "failed"
+        _complete_activity_safely(activity_id, outcome, None)
         return result
 
     return execute
@@ -320,6 +265,19 @@ def format_telegram_html(text: str) -> str:
     return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped_text)
 
 
+def split_telegram_message(text: str, max_length: int = 3500) -> list[str]:
+    chunks = []
+    while len(text) > max_length:
+        split_at = text.rfind("\n", 0, max_length)
+        if split_at <= 0:
+            split_at = max_length
+        chunks.append(text[:split_at].rstrip())
+        text = text[split_at:].lstrip()
+    if text:
+        chunks.append(text)
+    return chunks
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if not is_authorized(user.id if user else None):
@@ -337,13 +295,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     _record_activity_safely(user, "start", "success", command)
 
     help_text = (
-        "Selamat datang, Bapak/Ibu! Saya siap membantu pengelolaan data pelanggan.\n\n"
+        "Selamat datang, Bapak/Ibu! Saya membantu pencarian pelanggan saja.\n\n"
         "Yang dapat Bapak/Ibu lakukan:\n"
-        "1. Mencari pelanggan berdasarkan nama, nomor telepon, lokasi, atau status layanan.\n"
-        "2. Menambah data pelanggan baru.\n"
-        "3. Memperbarui data pelanggan berdasarkan nomor ID.\n"
-        "4. Menghapus satu data pelanggan setelah konfirmasi.\n"
-        "5. Membuat file Excel atau mengirim workbook `.xlsx` untuk menambah dan memperbarui data."
+        "1. Mencari pelanggan dengan CARI berdasarkan nama, nomor telepon, atau ND.\n"
+        "2. Memeriksa HSSP berdasarkan nomor ND atau nomor telepon."
     )
     await update.message.reply_text(help_text, parse_mode="Markdown")
 
@@ -364,95 +319,24 @@ async def reset_chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("🔄 Sesi percakapan telah direset.")
 
 
-async def handle_excel_upload(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def handle_unsupported_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     message = update.message
-    if user is None or not is_authorized(user.id):
-        _record_activity_safely(
-            user, "import_excel", "denied", message.caption if message else None
-        )
+    if not is_authorized(user.id if user else None):
         if message:
             await message.reply_text("⛔ Akses ditolak.")
         return
-
-    if not message or not message.document:
-        return
-
-    _remember_user(user)
-    document = message.document
-    activity_id = None
-    temporary_path = None
-
-    try:
-        identity = user_identities[user.id]
-        activity_id = start_activity(
-            **identity,
-            action="import_excel",
-            command_preview=_redact_command_preview(message.caption),
-        )
-
-        filename = document.file_name or ""
-        if os.path.splitext(filename)[1].lower() != ".xlsx":
-            raise ValueError(
-                "Silakan lampirkan workbook dengan format .xlsx."
-            )
-        if (
-            document.file_size is not None
-            and document.file_size > MAX_EXCEL_UPLOAD_BYTES
-        ):
-            raise ValueError("Ukuran workbook maksimal 20 MB.")
-
-        with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as temp_file:
-            temporary_path = temp_file.name
-
-        telegram_file = await context.bot.get_file(document.file_id)
-        await telegram_file.download_to_drive(custom_path=temporary_path)
-        if os.path.getsize(temporary_path) > MAX_EXCEL_UPLOAD_BYTES:
-            raise ValueError("Ukuran workbook maksimal 20 MB.")
-
-        import_result = import_excel_file(temporary_path)
-    except ValueError as exc:
-        if activity_id is not None:
-            _complete_activity_safely(activity_id, "failed", None)
-        detail = str(exc).lower()
-        if "20 mb" in detail or "ukuran" in detail:
-            friendly_message = (
-                "📎 Ukuran workbook terlalu besar. "
-                "Silakan lampirkan file Excel .xlsx yang berukuran maksimal 20 MB."
-            )
-        elif "header" in detail or "kolom" in detail or "duplikat" in detail:
-            friendly_message = (
-                "📎 Mohon periksa kembali workbook Bapak/Ibu. "
-                "Pastikan format .xlsx, nama kolom Excel sesuai, dan tidak ada ID duplikat."
-            )
-        else:
-            friendly_message = (
-                "📎 Mohon periksa kembali workbook Bapak/Ibu, "
-                "lalu lampirkan file Excel .xlsx yang ingin diproses."
-            )
-        await message.reply_text(friendly_message)
-    except Exception:
-        if activity_id is not None:
-            _complete_activity_safely(activity_id, "failed", None)
-        logger.exception("Gagal mengimpor workbook dari Telegram.")
+    _record_activity_safely(
+        user,
+        "document",
+        "denied",
+        message.caption if message else None,
+    )
+    if message:
         await message.reply_text(
-            "📎 Mohon maaf, workbook belum dapat diterima. "
-            "Silakan periksa lampiran dan kirim ulang file .xlsx-nya."
+            "Maaf, bot Telegram ini hanya melayani pencarian CARI dan HSSP. "
+            "Silakan kirim nama/nomor pelanggan, ND, atau nomor telepon untuk HSSP."
         )
-    else:
-        if activity_id is not None:
-            _complete_activity_safely(activity_id, "success", None)
-        await message.reply_text(
-            "📊 Workbook sudah diproses dengan baik.\n"
-            f"- {import_result['inserted']} data baru ditambahkan\n"
-            f"- {import_result['updated']} data diperbarui"
-        )
-    finally:
-        if temporary_path and os.path.exists(temporary_path):
-            try:
-                os.remove(temporary_path)
-            except OSError:
-                logger.exception("Gagal menghapus file Excel sementara.")
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -469,27 +353,28 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     _remember_user(user)
     user_text = update.message.text.strip()
-
-    if IMPORT_REQUEST_PATTERN.search(user_text):
+    if UNSUPPORTED_REQUEST_PATTERN.search(user_text):
         await update.message.reply_text(
-            "📎 Silakan lampirkan workbook Excel `.xlsx`-nya, Bapak/Ibu.\n"
-            "Data dengan ID yang sudah ada akan diperbarui, "
-            "sedangkan data baru akan ditambahkan."
+            "Maaf, bot Telegram hanya melayani CARI pelanggan berdasarkan nama, "
+            "nomor telepon, atau ND, serta HSSP berdasarkan nomor ND atau telepon."
         )
-        _record_activity_safely(user, "message", "success", user_text)
+        _record_activity_safely(user, "message", "denied", user_text)
         return
 
     chat_session = get_or_create_chat(user.id)
 
-    await context.bot.send_chat_action(
-        chat_id=update.effective_chat.id,
-        action="typing",
-    )
-
-    excel_file = os.path.abspath("laporan_pelanggan.xlsx")
+    try:
+        await context.bot.send_chat_action(
+            chat_id=update.effective_chat.id,
+            action="typing",
+        )
+    except TelegramError:
+        logger.warning(
+            "Gagal mengirim indikator mengetik; pesan tetap diproses.",
+            exc_info=True,
+        )
 
     try:
-        user_tool_calls[user.id] = []
         try:
             response = chat_session.send_message(user_text)
         except Exception as send_error:
@@ -513,35 +398,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             user_chats[user.id] = chat_session
             response = chat_session.send_message(user_text)
         reply_text = response.text or "Permintaan Bapak/Ibu sudah selesai."
-        export_succeeded = any(
-            action == "export_ke_excel" and succeeded
-            for action, succeeded in user_tool_calls[user.id]
-        )
-        export_file_exists = export_succeeded and os.path.isfile(excel_file)
-
-        if export_succeeded and not export_file_exists:
-            reply_text = (
-                "Mohon maaf, file Excel belum dapat disiapkan. "
-                "Silakan ulangi permintaan, Bapak/Ibu."
+        for reply_chunk in split_telegram_message(reply_text):
+            await update.message.reply_text(
+                format_telegram_html(reply_chunk),
+                parse_mode="HTML",
             )
-
-        await update.message.reply_text(
-            format_telegram_html(reply_text),
-            parse_mode="HTML",
-        )
-
-        if export_file_exists:
-            await context.bot.send_chat_action(
-                chat_id=update.effective_chat.id,
-                action="upload_document",
-            )
-            with open(excel_file, "rb") as doc:
-                await update.message.reply_document(
-                    document=doc,
-                    filename=excel_file,
-                    caption="📊 Berikut file Excel data pelanggan yang Bapak/Ibu minta.",
-                )
-            os.remove(excel_file)
 
         _record_activity_safely(user, "message", "success", user_text)
 
@@ -552,8 +413,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "Mohon maaf, permintaan Bapak/Ibu belum dapat diproses. "
             "Silakan coba kembali."
         )
-    finally:
-        user_tool_calls.pop(user.id, None)
 
 
 def main():
@@ -562,11 +421,12 @@ def main():
         raise ValueError("TELEGRAM_BOT_TOKEN belum diatur di environment / file .env")
 
     initialize_database()
+    start_import_server()
     app = Application.builder().token(token).build()
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("reset", reset_chat))
-    app.add_handler(MessageHandler(filters.Document.ALL, handle_excel_upload))
+    app.add_handler(MessageHandler(filters.Document.ALL, handle_unsupported_document))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
     logger.info("Bot Telegram sedang berjalan dengan model %s...", GEMINI_MODEL)

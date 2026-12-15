@@ -1,6 +1,6 @@
 {
   "name": "telegram-db-frontend",
-  "version": "1.12.6",
+  "version": "2.2.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -8,6 +8,7 @@
     "start": "next start"
   },
   "dependencies": {
+    "lucide-react": "^1.92.0",
     "mysql2": "3.26.6",
     "next": "16.5.1",
     "react": "19.3.1",

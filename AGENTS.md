@@ -6,26 +6,10 @@ Python, Google Gemini, MySQL, dan Docker.
 
 ## Versi Saat Ini
 
-- **Versi aktif:** `v1.12.6`
+- **Versi aktif:** `v2.3.19`
 - **Status:** Patch
-- **Tanggal pembaruan:** `2026-12-14`
-- **Ringkasan:** Tampilkan error login lewat toast dan beri placeholder pada form;
-  sesuaikan pengelolaan environment untuk Vercel dan Docker lokal;
-  hilangkan label akun berulang dan beri tombol keluar gradient
-  merah; sesuaikan lebar footer dengan kolom utama agar tidak tertutup chatbot;
-  pertahankan chatbot admin fixed di kanan pada semua halaman dashboard;
-  halaman frontend untuk 100 riwayat aktivitas Telegram terbaru
-  dengan pratinjau perintah yang disamarkan; integrasi frontend Next.js/MySQL
-  melalui Docker Compose dan pemisahan kode backend Telegram/database di
-  folder `backend/`; tampilan
-  data pelanggan, CRUD web, simulator pencarian, dan riwayat aktivitas;
-  desain dashboard bergaya Google Gemini dengan gradient biru responsif;
-  login admin dan chatbot Gemini untuk pengelolaan environment;
-  percakapan umum yang ramah dan tugas database melalui Gemini/Excel,
-  CRUD dan pembaruan batch MySQL, whitelist
-  Telegram User ID, audit aktivitas MySQL terpisah dari Docker logs,
-  shortcut riwayat terbaru/terlama, konfirmasi hapus per ID, CRUD 23 kolom
-  Excel, impor dan ekspor `.xlsx`, dan Docker Compose di WSL.
+- **Tanggal pembaruan:** `2026-12-15`
+- **Ringkasan:** Sembunyikan logo Gemini pada navbar mobile.
 
 ## Aturan Pembaruan Versi
 
@@ -64,6 +48,163 @@ Gunakan **Conventional Commits** dengan format ringkas berikut:
 ```
 
 ## Riwayat Pembaruan (Changelog)
+
+### `v2.3.19` — 2026-12-15
+
+- `fix(ui):` sembunyikan logo Gemini pada navbar mobile.
+
+### `v2.3.18` — 2026-12-15
+
+- `fix(ui):` pindahkan tombol hamburger mobile ke sisi paling kanan header.
+
+### `v2.3.17` — 2026-12-15
+
+- `fix(ui):` tambahkan toggle tampil/sembunyikan kata sandi, ikon pada tombol
+  unggah workbook, serta perbesar dan tengahkan ikon pencarian.
+
+### `v2.3.16` — 2026-12-15
+
+- `fix(ui):` pindahkan sidebar mobile ke sisi kanan dan gunakan judul konten
+  yang konsisten dengan deskripsi khusus untuk setiap navigasi.
+
+### `v2.3.15` — 2026-12-15
+
+- `fix(branding):` ganti logo DB pada dashboard dengan simbol Gemini dan
+  tambahkan favicon `.ico` yang serasi.
+
+### `v2.3.14` — 2026-12-15
+
+- `fix(responsive):` tampilkan navigasi dan tombol keluar dalam sidebar mobile,
+  hapus avatar profil admin, serta jadikan modal detail pelanggan fullscreen
+  pada ponsel.
+
+### `v2.3.13` — 2026-12-15
+
+- `feat(routing):` sediakan slug terpisah untuk setiap menu dashboard admin
+  serta arahkan halaman utama dan login sukses ke `/dashboard`.
+
+### `v2.3.12` — 2026-12-15
+
+- `fix(performance):` pertahankan cache data Pelanggan tanpa filter agar reload
+  tidak melakukan request lagi selama cache masih berlaku.
+
+### `v2.3.11` — 2026-12-15
+
+- `fix(chat):` perbesar ikon Gemini, ubah label menjadi Dashboard Admin, dan
+  tampilkan saran pertanyaan saat chatbot admin belum digunakan.
+
+### `v2.3.10` — 2026-12-15
+
+- `fix(theme):` warnai ikon bulan pada mode terang dengan kuning dan selaraskan
+  tombol utama serta glow latar dengan gradient biru, ungu, dan pink.
+
+### `v2.3.9` — 2026-12-15
+
+- `fix(ui):` hilangkan tombol Keluar ganda di desktop dan tampilkan ikon pada
+  setiap menu navigasi, termasuk tab di layar kecil.
+
+### `v2.3.8` — 2026-12-15
+
+- `fix(chat):` rapikan sambutan chatbot admin dengan nomor dan butir serta
+  gunakan sapaan "Admin" alih-alih "Bapak/Ibu".
+
+### `v2.3.7` — 2026-12-15
+
+- `fix(responsive):` sesuaikan navigasi, tabel, panel chatbot, formulir, dan
+  jarak konten untuk layar mobile, tablet, laptop, serta desktop.
+
+### `v2.3.6` — 2026-12-15
+
+- `fix(ui):` selaraskan kontainer, header, dan jarak halaman Limiter, Tarif,
+  Fitur Admin, serta Riwayat dengan halaman Pelanggan.
+
+### `v2.3.5` — 2026-12-15
+
+- `fix(performance):` cache data Pelanggan, Limiter, Tarif, dan Riwayat selama
+  60 detik per tab browser serta hapus cache setelah perubahan data dan logout.
+
+### `v2.3.4` — 2026-12-15
+
+- `fix(ui):` pindahkan navigasi Pelanggan, Limiter, Tarif, Fitur Admin, dan
+  Riwayat ke sidebar kiri pada desktop serta pertahankan tab navigasi responsif
+  pada layar kecil.
+
+### `v2.3.3` — 2026-12-15
+
+- `fix(chat):` pertahankan indikator mengetik sebentar sebelum respons chatbot
+  admin dan rapikan jawaban dengan sapaan sopan, nomor, serta butir.
+
+### `v2.3.2` — 2026-12-15
+
+- `fix(telegram):` lanjutkan pemrosesan pesan saat indikator mengetik gagal
+  dikirim akibat gangguan Telegram API.
+- `fix(database):` jalankan bot dengan skema database yang sudah lengkap saat
+  workbook sumber tidak tersedia, tanpa mengimpor data contoh.
+
+### `v2.3.1` — 2026-12-15
+
+- `fix(search):` dukung pencarian HSSP menggunakan nomor telepon maupun ND.
+- `fix(admin):` tampilkan seluruh field CARI dan urutkan laporan HSSP berdasarkan
+  selisih absolut terbesar.
+- `fix(telegram):` minta bot menampilkan field pelanggan sesuai panduan workbook.
+
+### `v2.3.0` — 2026-12-15
+
+- `feat(customer):` tampilkan field ADDON pada formulir tambah dan ubah pelanggan.
+
+### `v2.2.2` — 2026-12-15
+
+- `fix(customer):` jangan kirim ID kosong pada formulir tambah pelanggan agar
+  API memproses data sebagai pelanggan baru.
+
+### `v2.2.1` — 2026-12-15
+
+- `fix(customer):` terima nomor telepon dengan spasi, tanda hubung, atau tanda
+  kurung, lalu simpan dalam format standar tanpa pemisah.
+
+### `v2.2.0` — 2026-12-15
+
+- `feat(import):` sediakan unggah workbook `.xlsx` khusus admin untuk
+  memperbarui database, limiter, dan tarif dengan pencocokan pelanggan berbasis
+  NCLI, batas ukuran, validasi workbook, serta endpoint internal Docker.
+- `docs(security):` jelaskan batas privasi Telegram/Gemini, dashboard lokal,
+  dan risiko sinkronisasi folder proyek ke layanan cloud.
+
+### `v2.1.0` — 2026-12-15
+
+- `fix(chatbot):` batasi fungsi Telegram ke pencarian CARI/HSSP dan tolak
+  operasi tulis maupun file.
+- `feat(admin):` arahkan chatbot dashboard ke CARI/HSSP dan laporan admin;
+  hapus akses chatbot ke pengaturan environment.
+
+### `v2.0.0` — 2026-12-15
+
+- `feat(admin):` terapkan panduan `user admin` pada pencarian CARI/HSSP dan
+  unduhan laporan tunggakan/selisih HSSP di dashboard.
+- `feat(telegram):` terapkan panduan `user biasa` untuk pencarian pelanggan
+  dan pembandingan tarif HSSP di Telegram.
+- `chore(database):` berhenti menyimpan sheet panduan sebagai tabel dan
+  hapus tabel MySQL `user_biasa` serta `user_admin` saat startup.
+
+### `v1.15.0` — 2026-12-15
+
+- `feat(auth):` pindahkan pemeriksaan sesi halaman dan API ke request proxy
+  Next.js, hapus pengecekan status login saat dashboard dimuat, dan tetapkan
+  masa berlaku cookie sesi admin selama tujuh hari.
+
+### `v1.14.0` — 2026-12-15
+
+- `feat(frontend):` tampilkan tabel referensi hasil migrasi secara read-only,
+  sediakan pencarian dan pagination, serta perluas pencarian/detail pelanggan
+  ke seluruh kolom workbook tanpa mengubah field CRUD tervalidasi.
+
+### `v1.13.0` — 2026-12-15
+
+- `feat(database):` migrasikan seluruh sheet workbook ke tabel MySQL yang
+  sesuai, perluas `pelanggan` tanpa kehilangan data, dan gabungkan data utama
+  berdasarkan `NCLI` secara idempotent.
+- `feat(import):` dukung impor workbook baru berdasarkan `NCLI` sambil
+  mempertahankan perilaku workbook lama berbasis ID.
 
 ### `v1.12.6` — 2026-12-14
 

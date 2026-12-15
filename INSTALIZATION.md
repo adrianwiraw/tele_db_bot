@@ -97,23 +97,66 @@ docker compose up -d --build mysql
 ```
 
 Perintah ini mengunduh/menjalankan MySQL 8.0 dan membuat database dari
-`DB_NAME`. Saat bot dijalankan, tabel `pelanggan` dibuat atau dimigrasikan
-otomatis mengikuti 23 kolom workbook Excel.
+`DB_NAME`. Saat bot dijalankan, tabel `pelanggan` diperluas mengikuti seluruh
+kolom sheet `database` pada workbook. Sheet `limiter` dan `tarif` diimpor
+sebagai tabel referensi; sheet `user biasa` dan `user admin` dipakai sebagai
+sumber panduan fitur. Pada startup berikutnya, tabel
+MySQL `user_biasa` dan `user_admin` yang lama akan dihapus.
 
 ### Skema dan migrasi tabel
 
-Urutan kolom data mengikuti workbook:
+Tabel `pelanggan` mempertahankan kolom lama dan menambahkan kolom baru dari
+sheet `database`; fungsi CRUD bot/web tetap mengenali field pelanggan yang
+didukung oleh dashboard web. Data workbook digabung berdasarkan `NCLI`: nilai yang terisi
+memperbarui baris dengan `NCLI` yang sama, baris baru ditambahkan, dan baris
+lama yang tidak ada di workbook tidak dihapus.
+
+Sheet data dan referensi dimigrasikan sebagai berikut:
+
+| Sheet Excel | Tabel MySQL |
+| --- | --- |
+| `limiter` | `limiter` |
+| `tarif` | `tarif` |
+
+Sheet `user biasa` dan `user admin` berisi panduan fitur, bukan data pelanggan
+atau daftar akun. Panduan `user biasa` diterapkan pada pencarian Telegram;
+`user admin` diterapkan pada fitur dashboard admin. Penghapusan tabel
+`user_biasa` dan `user_admin` tidak mengubah whitelist `ALLOWED_USER_IDS`.
+
+Dashboard admin menampilkan data `pelanggan` dengan pencarian seluruh kolom
+workbook dan detail per baris, sementara formulir tambah/ubah tetap terbatas
+pada field yang divalidasi. Tabel referensi `limiter` dan `tarif` hanya tersedia
+untuk dibaca. Halaman Fitur Admin mendukung pencarian CARI/HSSP, perbandingan
+tarif dan unduhan CSV untuk tunggakan serta selisih HSSP.
+
+### Memperbarui data dengan workbook
+
+Admin dapat memilih **Unggah workbook** pada halaman Pelanggan. Unggahan hanya
+tersedia saat dashboard dan bot berjalan dalam Docker Compose lokal. Gunakan
+file `.xlsx` berisi sheet `database`, `limiter`, dan `tarif`; ukuran maksimal
+50 MB dan maksimal 50.000 baris per sheet. Pastikan workbook memiliki header
+yang sesuai dengan workbook sumber.
+
+Pelanggan digabungkan berdasarkan `NCLI`. Baris baru ditambahkan dan nilai
+terisi pada baris yang cocok diperbarui; sel kosong tidak mengosongkan nilai
+lama, dan baris lama yang tidak terdapat pada workbook tidak dihapus. Data
+limiter dan tarif juga diperbarui. Proses ini bukan penggantian penuh database;
+buat cadangan sebelum impor dan gunakan CRUD dashboard untuk koreksi satuan.
+
+Data sumber ditandai dengan checksum workbook sehingga restart tidak
+menggandakan impor. Pada revisi workbook berikutnya, data referensi di-insert/
+update dan baris yang tidak lagi ada di file tidak dihapus.
+
+Fungsi CRUD pelanggan mengenali kolom berikut:
 `KW_IH`, `ASSET_STATUS`, `PERIODE_PS`, `STO`, `TELDA`, `CITEM`,
 `IS_INDIHOME`, `NOTEL`, `ARPU`, `ADDON`, `ADDON_PRICE`, `ALAMAT`,
 `BLN_TGK`, `CEK_BAYAR`, `CEK_HSSP (copy)`, `LOY_PROGRAM`, `NAMA`,
 `NAMA_AM`, `ND_REFERENCE`, `TOT_TGK`, `TREMS_REV`, `TREMS_REV_REF`,
 dan `UNIT (copy)`, ditambah kolom `id` otomatis.
 
-Jika ada tabel `data_excel` dengan skema workbook tersebut, bot memindahkannya
-menjadi `pelanggan` tanpa mengubah baris. Jika tabel `pelanggan` lama memiliki
-skema berbeda, bot menyimpannya sebagai `pelanggan_backup_<timestamp>` sebelum
-mengganti skema. Data tabel lama dipertahankan dalam backup dan tidak dipetakan
-otomatis ke kolom Excel.
+Jika ada tabel `data_excel` dengan kolom `id` dan belum ada `pelanggan`, bot
+memindahkannya menjadi `pelanggan` tanpa mengubah baris, lalu menambahkan
+kolom workbook yang belum tersedia. Tabel lama tidak diganti atau dihapus.
 
 Build dan jalankan layanan:
 
@@ -127,21 +170,25 @@ pencarian atau CRUD. API Next.js tersedia di `/api/data` dan `/api/admin`;
 perintah `health`, `logs`, dan `data` dapat dipanggil melalui parameter
 `action` pada `/api/[...path]`.
 
+MySQL tidak memublikasikan port ke host, dashboard lokal hanya terikat ke
+`127.0.0.1`, dan endpoint impor workbook hanya dapat dijangkau di jaringan
+internal Docker serta memerlukan sesi admin. Ini tidak membuat alur Telegram
+menjadi lokal: pesan pencarian dan data hasil tool yang digunakan untuk
+menjawab diproses oleh Telegram dan Google Gemini. Folder proyek di OneDrive
+juga dapat tersinkron jika sinkronisasi aktif; untuk data riil, pindahkan proyek
+dan file `.env` ke folder lokal yang tidak disinkronkan.
+
 Frontend merupakan dashboard khusus admin. Seluruh halaman dan API data dilindungi
 login; atur `ADMIN_USERNAME`, `ADMIN_PASSWORD`, dan `ADMIN_SESSION_SECRET` pada
-`.env`. Setelah login, gunakan chatbot admin dengan perintah:
-
-```text
-daftar env
-ubah GEMINI_MODEL menjadi gemini-3-flash-preview
-set ALLOWED_USER_IDS = 123456789,987654321
-```
-
-Perubahan environment disimpan ke `.env` dan nilai rahasia tidak ditampilkan
-langsung. Restart container yang terkait agar konfigurasi baru diterapkan:
+`.env`. Proxy request Next.js memeriksa sesi admin tanpa pengecekan status login
+otomatis saat dashboard dimuat. Setelah login, sesi HTTP-only disimpan selama
+tujuh hari sebelum kedaluwarsa. Chatbot admin dibatasi pada pencarian CARI/HSSP
+dan unduhan laporan tunggakan/selisih HSSP. Perubahan environment dilakukan
+langsung melalui `.env` untuk Docker lokal atau Project Settings untuk Vercel.
+Restart container yang terkait agar konfigurasi lokal baru diterapkan:
 
 ```bash
-docker compose restart client bot
+docker compose restart admin telegram
 ```
 
 Untuk deployment Vercel:
@@ -153,11 +200,9 @@ Untuk deployment Vercel:
    dan tidak dapat dipakai dari Vercel.
 3. Tambahkan `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`,
    `ADMIN_USERNAME`, `ADMIN_PASSWORD`, dan `ADMIN_SESSION_SECRET` pada
-   **Project Settings → Environment Variables**. Tambahkan juga
-   `GEMINI_API_KEY_1` sampai `GEMINI_API_KEY_5` jika chatbot admin digunakan.
+   **Project Settings → Environment Variables**.
 4. Deploy folder `frontend` sebagai project Next.js. Perubahan environment
-   Vercel dikelola dari dashboard dan baru aktif setelah redeploy; chatbot
-   admin hanya dapat mengubah file `.env` pada Docker lokal.
+   Vercel dikelola dari dashboard dan baru aktif setelah redeploy.
 
 Docker lokal tetap menggunakan database Compose (`DB_HOST=mysql`) dan file
 `.env` di root proyek. Nilai database Vercel dan Docker dapat berbeda; jika
@@ -223,12 +268,10 @@ tekan `Ctrl+C`.
 3. Kirim permintaan dalam bahasa sehari-hari. Contoh:
 
    ```text
-   Cari pelanggan bernama Rina
-   Cari NOTEL 08123456789 di STO PATI
-   Tambah data NAMA Rina, NOTEL 08123456789, STO PATI, ASSET_STATUS Active
-   Ubah ALAMAT baris ID 3 menjadi Jalan Sudirman No. 5
-   Hapus data ID 3
-   Ekspor data ke Excel
+   CARI Rina
+   CARI 08123456789
+   CARI 295470000
+   HSSP 295470000
    ```
 
 ### Perintah bot
@@ -238,29 +281,23 @@ tekan `Ctrl+C`.
 
 ### Operasi data
 
-- **Cari:** isi filter kolom Excel yang ingin dicari; pencocokan bersifat
-  sebagian dan field kosong diabaikan.
-- **Tambah:** sebutkan kolom Excel dan nilainya. Field yang tidak disebutkan
-  dibiarkan `NULL`; nilai angka harus sesuai dengan tipe kolom. Anda dapat
-  mengisi sebagian atau seluruh 23 kolom.
-- **Ubah:** sebutkan ID baris dan field Excel yang ingin diubah. Field kosong
-  tidak diubah, sehingga perubahan sebagian tidak menimpa field lain. Anda
-  juga dapat mengubah seluruh field dalam satu operasi.
-- **Hapus:** periksa detail data yang ditampilkan bot, lalu berikan konfirmasi
-  eksplisit dengan ID yang benar, misalnya `Ya, konfirmasi hapus ID 3`. Hapus
-  data bersifat permanen dan hanya menghapus satu baris berdasarkan ID. Bot
-  tidak menyediakan penghapusan seluruh tabel.
-- **Ekspor:** minta bot mengekspor data pelanggan. Bot membuat file Excel dan
-  mengirimkannya ke chat; file sementara lokal akan dibersihkan setelah
-  pengiriman berhasil.
-- **Impor Excel:** kirim workbook `.xlsx` sebagai dokumen Telegram. Workbook
-  harus memiliki seluruh 23 header kolom pelanggan; kolom `id` boleh ada.
-  Baris berisi `id` yang sudah ada memperbarui hanya field yang tidak kosong
-  pada baris tersebut. Baris tanpa `id` atau berisi `id` baru ditambahkan
-  sebagai baris baru. Nilai kosong pada baris pembaruan tidak mengubah nilai
-  lama. ID duplikat membatalkan seluruh impor agar tidak ada impor sebagian.
-  File dibatasi
-  maksimal 20 MB dan 50.000 baris; baris kosong dilewati.
+- **CARI:** cari nama, nomor telepon, atau ND; hasil menampilkan informasi
+  pelanggan sesuai sheet `user biasa`, termasuk paket, status layanan/bayar,
+  tarif dan tunggakan.
+- **HSSP:** kirim nomor ND atau telepon untuk melihat perbandingan tarif
+  sebelum dan sesudah PPN.
+  Untuk kondisi 2P/3P, hasil memberi catatan bahwa selisih diasumsikan tanpa
+  penggunaan TV.
+- **Batas akses:** chatbot Telegram hanya membaca data melalui CARI/HSSP.
+  Permintaan tambah, ubah, hapus, impor, ekspor, dan lampiran dokumen tidak
+  dijalankan.
+
+Chatbot admin pada panel web menggunakan panduan `user admin`: CARI dengan
+informasi pelanggan dan limiter, HSSP berdasarkan ND atau telepon dengan
+perbandingan dan rekomendasi tarif, serta unduhan laporan tunggakan dan selisih
+HSSP (diurutkan dari selisih absolut terbesar). Chatbot admin tidak mengubah
+environment.
+CRUD pelanggan tersedia di dashboard terpisah dari percakapan chatbot.
 
 ### Riwayat aktivitas Telegram
 
@@ -272,8 +309,7 @@ pesan biasa dengan aksi `message` dan akses yang ditolak. Isi pesan Telegram
 tidak disimpan utuh. Pratinjau pesan/perintah disimpan maksimal 500 karakter
 setelah penyamaran nomor telepon, email, dan token. Nilai field pelanggan tidak
 disertakan dalam pratinjau. Halaman admin **Riwayat Pelanggan** menampilkan 100
-aktivitas terbaru dalam waktu WIB dan membedakan `Telegram ID` pelaku dari
-`target ID` baris pelanggan. Riwayat disimpan tanpa batas waktu di MySQL;
+aktivitas terbaru dalam waktu WIB. Riwayat disimpan tanpa batas waktu di MySQL;
 `docker compose logs` tetap terpisah untuk log runtime.
 
 ## Rotasi Gemini API key
@@ -325,7 +361,7 @@ database. Opsi tersebut dapat menghapus volume data.
   workbook Excel.
 - **Gemini menolak request:** periksa validitas key, akses model, kuota, serta
   nama model pada `GEMINI_MODEL` bila variabel itu diatur.
-- **Lihat log Docker:** jalankan `docker compose logs -f bot` dan
+- **Lihat log Docker:** jalankan `docker compose logs -f telegram` dan
   `docker compose logs -f mysql`.
 
 ## Keamanan dan data

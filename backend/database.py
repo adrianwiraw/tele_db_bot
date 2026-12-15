@@ -1,10 +1,13 @@
+import hashlib
 import json
 import logging
+import math
 import os
+import re
 from collections.abc import Mapping
 from contextlib import contextmanager
-from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 
 import mysql.connector
 import pandas as pd
@@ -42,8 +45,219 @@ EXCEL_FIELDS = (
 FIELD_COLUMNS = {parameter: column for parameter, column, _ in EXCEL_FIELDS}
 INTEGER_COLUMNS = {"KW_IH", "BLN_TGK"}
 DECIMAL_COLUMNS = {"ARPU", "ADDON_PRICE", "TOT_TGK", "TREMS_REV", "TREMS_REV_REF"}
-EXPECTED_COLUMNS = ("id", *(column for _, column, _ in EXCEL_FIELDS))
 EXCEL_IMPORT_MAX_ROWS = 50_000
+WORKBOOK_PATH = Path(__file__).resolve().parent / "data" / "data dummy_rev1.xlsx"
+REFERENCE_TABLES = ("limiter",)
+TARIFF_COLUMNS = ("kondisi", "paket", "paket_loy", "arpu", "arpu_ppn")
+DATABASE_FIELD_TYPES = {"NCLI": "VARCHAR(64)"}
+TARIFF_TYPES = {
+    "kondisi": "VARCHAR(64)",
+    "paket": "VARCHAR(255)",
+    "paket_loy": "VARCHAR(255)",
+    "arpu": "DECIMAL(18,2)",
+    "arpu_ppn": "DECIMAL(18,2)",
+}
+LIMITER_TYPES = {
+    "periode_report": "VARCHAR(12)",
+    "ncli": "VARCHAR(32)",
+    "nd": "VARCHAR(64)",
+    "nd_ref": "VARCHAR(64)",
+    "kawasan": "VARCHAR(255)",
+    "witel": "VARCHAR(255)",
+    "datel": "VARCHAR(255)",
+    "sto": "VARCHAR(255)",
+    "nip_nas": "VARCHAR(64)",
+    "tgl_active": "DATETIME",
+    "tgl_disconnect": "DATETIME",
+    "segmen": "VARCHAR(255)",
+    "subsegmen": "VARCHAR(255)",
+    "product_code": "VARCHAR(255)",
+    "asset_speed": "INT",
+    "bandwidth": "VARCHAR(64)",
+    "radius_usage_kb": "DECIMAL(24,2)",
+    "radius_usage_starttime": "DATETIME",
+    "radius_usage_endtime": "DATETIME",
+    "usage_group": "VARCHAR(255)",
+    "f_over_fpp": "TINYINT",
+    "bcp_jumlah_device": "INT",
+    "conn_device_group": "VARCHAR(255)",
+    "f_over_jml_device": "TINYINT",
+    "ekosistem": "VARCHAR(255)",
+    "ekosistem_group": "VARCHAR(255)",
+    "f_whitelist_ekosistem": "TINYINT",
+    "paperless_id_ao": "VARCHAR(64)",
+    "paperless_createdate": "DATETIME",
+    "f_exclude_paperless": "TINYINT",
+    "limiter_dapros_id": "VARCHAR(64)",
+    "limiter_periode": "VARCHAR(32)",
+    "f_limiter_dapros": "TINYINT",
+    "limiter_eksekusi_id": "VARCHAR(64)",
+    "limiter_eksekusi_date": "DATETIME",
+    "limiter_eksekusi_status": "VARCHAR(255)",
+    "etl_last_update": "DATETIME",
+}
+
+
+def _is_empty_cell(value: object) -> bool:
+    if value is None:
+        return True
+    try:
+        return bool(pd.isna(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def _cell_value(value: object) -> object:
+    if _is_empty_cell(value):
+        return None
+    if isinstance(value, str):
+        return value.strip() or None
+    if hasattr(value, "to_pydatetime"):
+        return value.to_pydatetime()
+    if hasattr(value, "item"):
+        value = value.item()
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        if value.is_integer():
+            return int(value)
+    return value
+
+
+def _key_value(value: object) -> str | None:
+    value = _cell_value(value)
+    if value is None:
+        return None
+    if isinstance(value, (int, float, Decimal)):
+        try:
+            number = Decimal(str(value))
+            if number.is_finite() and number == number.to_integral_value():
+                return str(int(number))
+        except InvalidOperation:
+            pass
+    return str(value).strip() or None
+
+
+def _reference_column_names(headers) -> list[str]:
+    names = []
+    seen = set()
+    for index, header in enumerate(headers):
+        text = str(header).strip() if header is not None else ""
+        if not text or text.casefold().startswith("unnamed:"):
+            name = f"kolom_{index + 1}"
+        else:
+            name = re.sub(r"[^a-z0-9]+", "_", text.casefold()).strip("_")
+            name = name or f"kolom_{index + 1}"
+        base_name = name
+        suffix = 2
+        while name in seen:
+            name = f"{base_name}_{suffix}"
+            suffix += 1
+        seen.add(name)
+        names.append(name)
+    return names
+
+
+def _read_tariff_rows(file_path: str | Path) -> list[dict[str, object]]:
+    frame = pd.read_excel(
+        file_path, sheet_name="tarif", header=None, dtype=object, engine="openpyxl"
+    )
+    condition = None
+    rows = []
+    for row_number, row in enumerate(frame.itertuples(index=False, name=None), start=1):
+        cells = list(row) + [None] * max(0, 4 - len(row))
+        first = _cell_value(cells[0])
+        if isinstance(first, str) and first.upper().startswith("KOMPARASI TARIF"):
+            condition = (
+                "kolom_s_2p_3p"
+                if "2P" in first.upper() or "3P" in first.upper()
+                else "kolom_s_kosong"
+            )
+            continue
+        if not isinstance(first, str) or first.strip().upper() == "PAKET":
+            continue
+        if condition is None:
+            raise ValueError(
+                f"Sheet tarif tidak memiliki judul kondisi sebelum baris {row_number}."
+            )
+        values = [_cell_value(value) for value in cells[:4]]
+        for index in (2, 3):
+            if values[index] is not None:
+                try:
+                    values[index] = Decimal(str(values[index])).quantize(
+                        Decimal("0.01")
+                    )
+                except (InvalidOperation, ValueError) as exc:
+                    raise ValueError(
+                        f"Nilai tarif pada baris {row_number} harus berupa angka."
+                    ) from exc
+        rows.append(
+            {
+                "kondisi": condition,
+                "paket": values[0],
+                "paket_loy": values[1],
+                "arpu": values[2],
+                "arpu_ppn": values[3],
+            }
+        )
+    if not rows:
+        raise ValueError("Sheet tarif tidak berisi data paket.")
+    return rows
+
+
+def _load_workbook_sheets(file_path: str | Path) -> dict[str, object]:
+    database_frame = pd.read_excel(
+        file_path, sheet_name="database", dtype=object, engine="openpyxl"
+    )
+    if len(database_frame.index) > EXCEL_IMPORT_MAX_ROWS:
+        raise ValueError(
+            f"Sheet database melebihi batas {EXCEL_IMPORT_MAX_ROWS:,} baris."
+        )
+    if database_frame.empty and len(database_frame.columns) == 0:
+        raise ValueError("Sheet database tidak memiliki header kolom.")
+    database_columns = [str(column).strip() for column in database_frame.columns]
+    if (
+        not database_columns
+        or len(set(database_columns)) != len(database_columns)
+        or len({column.casefold() for column in database_columns})
+        != len(database_columns)
+        or "id" in {column.casefold() for column in database_columns}
+    ):
+        raise ValueError("Header sheet database kosong atau duplikat.")
+    missing_fields = set(FIELD_COLUMNS.values()) - set(database_columns)
+    if missing_fields:
+        raise ValueError(
+            "Sheet database tidak sesuai; kolom yang digunakan bot tidak ada: "
+            + ", ".join(sorted(missing_fields))
+            + "."
+        )
+    if "NCLI" not in database_columns:
+        raise ValueError("Sheet database wajib memiliki kolom NCLI untuk migrasi.")
+
+    limiter_frame = pd.read_excel(
+        file_path, sheet_name="limiter", dtype=object, engine="openpyxl"
+    )
+    if len(limiter_frame.index) > EXCEL_IMPORT_MAX_ROWS:
+        raise ValueError(
+            f"Sheet limiter melebihi batas {EXCEL_IMPORT_MAX_ROWS:,} baris."
+        )
+    tariff_rows = _read_tariff_rows(file_path)
+    if len(tariff_rows) > EXCEL_IMPORT_MAX_ROWS:
+        raise ValueError(
+            f"Sheet tarif melebihi batas {EXCEL_IMPORT_MAX_ROWS:,} baris."
+        )
+
+    sheets = {
+        "database": database_frame,
+        "database_columns": database_columns,
+        "limiter": limiter_frame,
+        "tarif": tariff_rows,
+    }
+    for sheet_name in ("limiter",):
+        frame = sheets[sheet_name]
+        frame.columns = _reference_column_names(frame.columns)
+        sheets[sheet_name] = frame
+    return sheets
 
 
 def get_connection():
@@ -59,10 +273,18 @@ def _quote_identifier(identifier: str) -> str:
     return f"`{identifier.replace('`', '``')}`"
 
 
-def _create_table_sql(table_name: str) -> str:
+def _create_table_sql(
+    table_name: str,
+    database_columns: list[str] | tuple[str, ...] | None = None,
+) -> str:
+    field_types = {
+        column: sql_type for _, column, sql_type in EXCEL_FIELDS
+    }
+    field_types.update(DATABASE_FIELD_TYPES)
     columns = [
-        f"{_quote_identifier(column)} {sql_type} NULL"
-        for _, column, sql_type in EXCEL_FIELDS
+        f"{_quote_identifier(column)} "
+        f"{field_types.get(column, 'TEXT')} NULL"
+        for column in (database_columns or [field for _, field, _ in EXCEL_FIELDS])
     ]
     return (
         f"CREATE TABLE {_quote_identifier(table_name)} "
@@ -73,71 +295,353 @@ def _create_table_sql(table_name: str) -> str:
     )
 
 
+def _ensure_reference_table(
+    cursor, table_name: str, column_types: Mapping[str, str]
+) -> None:
+    if {"id", "source_key"}.intersection(column_types):
+        raise ValueError(f"Sheet {table_name} memakai nama kolom internal.")
+    columns = [
+        f"{_quote_identifier(column)} {sql_type} NULL"
+        for column, sql_type in column_types.items()
+    ]
+    cursor.execute(
+        f"CREATE TABLE IF NOT EXISTS {_quote_identifier(table_name)} ("
+        "`id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, "
+        + ", ".join(columns)
+        + ", `source_key` CHAR(64) NULL, "
+        "UNIQUE KEY `uq_source_key` (`source_key`)"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 "
+        "COLLATE=utf8mb4_unicode_ci"
+    )
+    existing = set(_table_columns(cursor, table_name))
+    for column, sql_type in column_types.items():
+        if column not in existing:
+            cursor.execute(
+                f"ALTER TABLE {_quote_identifier(table_name)} "
+                f"ADD COLUMN {_quote_identifier(column)} {sql_type} NULL"
+            )
+    if "source_key" not in existing:
+        cursor.execute(
+            f"ALTER TABLE {_quote_identifier(table_name)} "
+            "ADD COLUMN `source_key` CHAR(64) NULL"
+        )
+    cursor.execute(
+        f"SHOW INDEX FROM {_quote_identifier(table_name)} "
+        "WHERE `Key_name` = 'uq_source_key'"
+    )
+    if cursor.fetchone() is None:
+        cursor.execute(
+            f"ALTER TABLE {_quote_identifier(table_name)} "
+            "ADD UNIQUE KEY `uq_source_key` (`source_key`)"
+        )
+
+
+def _stable_source_key(
+    table_name: str,
+    row: Mapping[str, object],
+    source_row: int | None = None,
+) -> str:
+    if table_name != "tarif" and source_row is not None:
+        parts = [str(source_row)]
+    else:
+        if table_name == "limiter":
+            key_columns = (
+                "periode_report",
+                "ncli",
+                "nd",
+                "nd_ref",
+                "limiter_dapros_id",
+                "limiter_eksekusi_id",
+            )
+        elif table_name == "tarif":
+            key_columns = ("kondisi", "paket", "paket_loy")
+        else:
+            key_columns = ()
+        parts = [_key_value(row.get(column)) or "" for column in key_columns]
+        if not key_columns or not any(parts):
+            parts = [
+                json.dumps(
+                    {key: _cell_value(value) for key, value in row.items()},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    default=str,
+                )
+            ]
+    return hashlib.sha256(
+        (table_name + "\x1f" + "\x1f".join(parts)).encode("utf-8")
+    ).hexdigest()
+
+
+def _upsert_reference_row(
+    cursor,
+    table_name: str,
+    row: Mapping[str, object],
+    column_names: list[str] | tuple[str, ...],
+    source_row: int | None = None,
+) -> None:
+    values = {column: _cell_value(row.get(column)) for column in column_names}
+    if not any(value is not None for value in values.values()):
+        return
+    source_key = _stable_source_key(table_name, values, source_row)
+    cursor.execute(
+        f"SELECT `id` FROM {_quote_identifier(table_name)} "
+        "WHERE `source_key` = %s LIMIT 1",
+        (source_key,),
+    )
+    existing = cursor.fetchone()
+    if existing is None:
+        insert_columns = [*column_names, "source_key"]
+        cursor.execute(
+            f"INSERT INTO {_quote_identifier(table_name)} ("
+            + ", ".join(_quote_identifier(column) for column in insert_columns)
+            + ") VALUES ("
+            + ", ".join(["%s"] * len(insert_columns))
+            + ")",
+            tuple([*(values[column] for column in column_names), source_key]),
+        )
+        return
+    assignments = ", ".join(
+        f"{_quote_identifier(column)} = %s" for column in column_names
+    )
+    cursor.execute(
+        f"UPDATE {_quote_identifier(table_name)} SET {assignments} "
+        "WHERE `id` = %s",
+        tuple([*(values[column] for column in column_names), existing[0]]),
+    )
+
+
+def _seed_customer_rows(cursor, frame, database_columns: list[str]) -> int:
+    seen_ncli = set()
+    imported = 0
+    parameter_by_column = {
+        column: parameter for parameter, column, _ in EXCEL_FIELDS
+    }
+    insert_query = (
+        "INSERT INTO `pelanggan` ("
+        + ", ".join(_quote_identifier(column) for column in database_columns)
+        + ") VALUES ("
+        + ", ".join(["%s"] * len(database_columns))
+        + ")"
+    )
+    for row_number, raw_row in enumerate(
+        frame.to_dict(orient="records"), start=2
+    ):
+        row = {column: _cell_value(raw_row.get(column)) for column in database_columns}
+        ncli = _key_value(row.get("NCLI"))
+        if ncli is None:
+            raise ValueError(
+                f"Kolom NCLI wajib terisi pada baris database Excel {row_number}."
+            )
+        if ncli in seen_ncli:
+            raise ValueError(
+                f"NCLI duplikat pada sheet database, baris {row_number}."
+            )
+        seen_ncli.add(ncli)
+        known_values = _record_fields(
+            {
+                parameter_by_column[column]: row[column]
+                for column in database_columns
+                if column in parameter_by_column
+            },
+            validate_numeric=True,
+        )
+        row.update(known_values)
+        cursor.execute(
+            "SELECT `id` FROM `pelanggan` WHERE `NCLI` = %s "
+            "ORDER BY `id` LIMIT 1",
+            (ncli,),
+        )
+        existing = cursor.fetchone()
+        if existing is None:
+            cursor.execute(
+                insert_query,
+                tuple(row[column] for column in database_columns),
+            )
+        else:
+            updates = {
+                column: value
+                for column, value in row.items()
+                if value is not None
+            }
+            if updates:
+                assignments = ", ".join(
+                    f"{_quote_identifier(column)} = %s"
+                    for column in updates
+                )
+                cursor.execute(
+                    f"UPDATE `pelanggan` SET {assignments} WHERE `id` = %s",
+                    tuple([*updates.values(), existing[0]]),
+                )
+        imported += 1
+    return imported
+
+
+def _seed_reference_rows(cursor, table_name: str, frame, column_names) -> int:
+    imported = 0
+    if isinstance(frame, list):
+        rows = frame
+        columns = list(column_names)
+    else:
+        rows = frame.to_dict(orient="records")
+        columns = list(column_names)
+    for source_row, row in enumerate(rows, start=2):
+        _upsert_reference_row(
+            cursor, table_name, row, columns, source_row=source_row
+        )
+        if any(_cell_value(row.get(column)) is not None for column in columns):
+            imported += 1
+    return imported
+
+
 def _table_columns(cursor, table_name: str) -> list[str]:
     cursor.execute(f"SHOW COLUMNS FROM {_quote_identifier(table_name)}")
     return [column[0] for column in cursor.fetchall()]
 
 
-def _next_table_name(prefix: str, existing_tables: set[str]) -> str:
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    candidate = f"{prefix}_{timestamp}"
-    suffix = 1
-    while candidate in existing_tables:
-        candidate = f"{prefix}_{timestamp}_{suffix}"
-        suffix += 1
-    return candidate
-
-
-def initialize_database() -> None:
-    """Create the Excel-shaped table or safely migrate existing table names."""
+def _use_existing_database_without_workbook(
+    workbook_path: Path,
+) -> dict[str, int]:
     conn = get_connection()
     cursor = None
     try:
         cursor = conn.cursor()
         cursor.execute("SHOW TABLES")
         tables = {row[0] for row in cursor.fetchall()}
+        required_columns = {
+            "pelanggan": {
+                "id",
+                "NCLI",
+                *(column for _, column, _ in EXCEL_FIELDS),
+            },
+            "limiter": {
+                "ncli",
+                "usage_group",
+                "conn_device_group",
+                "bcp_jumlah_device",
+                "radius_usage_kb",
+                "ekosistem_group",
+            },
+            "tarif": {"kondisi", "paket", "paket_loy", "arpu", "arpu_ppn"},
+            "activity_log": {
+                "id",
+                "telegram_user_id",
+                "telegram_name",
+                "telegram_username",
+                "action",
+                "command_preview",
+                "target_id",
+                "outcome",
+                "created_at",
+            },
+        }
+        missing_tables = set(required_columns) - tables
+        if missing_tables:
+            raise FileNotFoundError(
+                f"Workbook sumber {workbook_path} tidak ditemukan dan database "
+                "belum lengkap; tabel yang diperlukan belum tersedia: "
+                + ", ".join(sorted(missing_tables))
+                + "."
+            )
 
-        excel_table_available = "data_excel" in tables
-        if excel_table_available:
-            if tuple(_table_columns(cursor, "data_excel")) != EXPECTED_COLUMNS:
-                if "pelanggan" not in tables:
-                    raise RuntimeError(
-                        "Tabel data_excel ditemukan, tetapi kolomnya tidak sesuai "
-                        "dengan workbook. Migrasi dibatalkan."
-                    )
-                excel_table_available = False
+        missing_columns = []
+        for table_name, required in required_columns.items():
+            missing = required - set(_table_columns(cursor, table_name))
+            if missing:
+                missing_columns.append(
+                    f"{table_name}: {', '.join(sorted(missing))}"
+                )
+        if missing_columns:
+            raise RuntimeError(
+                "Workbook sumber tidak ditemukan dan skema database belum "
+                "lengkap; kolom yang diperlukan belum tersedia: "
+                + "; ".join(missing_columns)
+                + "."
+            )
+
+        logger.warning(
+            "Workbook sumber %s tidak ditemukan; memakai skema database yang "
+            "sudah ada tanpa mengimpor data workbook.",
+            workbook_path,
+        )
+        return {"customers": 0, "limiter": 0, "tarif": 0, "unchanged": 1}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        conn.close()
+
+
+def initialize_database(
+    workbook_path: str | Path = WORKBOOK_PATH,
+) -> dict[str, int]:
+    """Migrate customer/reference data and remove obsolete user guide tables."""
+    workbook_path = Path(workbook_path)
+    if not workbook_path.is_file():
+        return _use_existing_database_without_workbook(workbook_path)
+    workbook_sheets = _load_workbook_sheets(workbook_path)
+    database_frame = workbook_sheets["database"]
+    database_columns = workbook_sheets["database_columns"]
+    source_checksum = hashlib.sha256(workbook_path.read_bytes()).hexdigest()
+
+    conn = get_connection()
+    cursor = None
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SHOW TABLES")
+        tables = {row[0] for row in cursor.fetchall()}
+        cursor.execute("DROP TABLE IF EXISTS `user_biasa`, `user_admin`")
+
+        if "pelanggan" not in tables and "data_excel" in tables:
+            if "id" in _table_columns(cursor, "data_excel"):
+                cursor.execute("RENAME TABLE `data_excel` TO `pelanggan`")
+                tables.remove("data_excel")
+                tables.add("pelanggan")
+                logger.info("Migrated data_excel to pelanggan without changing rows.")
 
         if "pelanggan" not in tables:
-            if excel_table_available:
-                cursor.execute("RENAME TABLE `data_excel` TO `pelanggan`")
-                logger.info("Migrated data_excel to pelanggan without changing rows.")
-            else:
-                cursor.execute(_create_table_sql("pelanggan"))
-                logger.info("Created pelanggan using the Excel column schema.")
-        elif tuple(_table_columns(cursor, "pelanggan")) != EXPECTED_COLUMNS:
-            backup_table = _next_table_name("pelanggan_backup", tables)
-            if excel_table_available:
-                cursor.execute(
-                    f"RENAME TABLE `pelanggan` TO {_quote_identifier(backup_table)}, "
-                    "`data_excel` TO `pelanggan`"
+            cursor.execute(_create_table_sql("pelanggan", database_columns))
+            logger.info("Created pelanggan with %d workbook columns.", len(database_columns))
+        else:
+            existing_columns = set(_table_columns(cursor, "pelanggan"))
+            if "id" not in existing_columns:
+                raise RuntimeError(
+                    "Tabel pelanggan tidak memiliki kolom id; migrasi dihentikan "
+                    "agar data lama tidak tertimpa."
                 )
-                logger.info(
-                    "Preserved the previous pelanggan table as %s and migrated "
-                    "data_excel.",
-                    backup_table,
-                )
-            else:
-                replacement_table = _next_table_name("pelanggan_new", tables)
-                cursor.execute(_create_table_sql(replacement_table))
-                cursor.execute(
-                    f"RENAME TABLE `pelanggan` TO {_quote_identifier(backup_table)}, "
-                    f"{_quote_identifier(replacement_table)} TO `pelanggan`"
-                )
-                logger.info(
-                    "Preserved the previous pelanggan table as %s and created "
-                    "the Excel-shaped table.",
-                    backup_table,
-                )
+            field_types = {
+                column: sql_type for _, column, sql_type in EXCEL_FIELDS
+            }
+            field_types.update(DATABASE_FIELD_TYPES)
+            for column in database_columns:
+                if column not in existing_columns:
+                    cursor.execute(
+                        "ALTER TABLE `pelanggan` "
+                        f"ADD COLUMN {_quote_identifier(column)} "
+                        f"{field_types.get(column, 'TEXT')} NULL"
+                    )
+
+        cursor.execute(
+            "SHOW INDEX FROM `pelanggan` "
+            "WHERE `Key_name` = 'idx_pelanggan_ncli'"
+        )
+        if cursor.fetchone() is None:
+            cursor.execute(
+                "CREATE INDEX `idx_pelanggan_ncli` "
+                "ON `pelanggan` (`NCLI`(64))"
+            )
+
+        limiter_columns = list(workbook_sheets["limiter"].columns)
+        for column in limiter_columns:
+            if not re.fullmatch(r"[a-z][a-z0-9_]*", column):
+                raise ValueError(f"Nama kolom limiter tidak valid: {column}.")
+        _ensure_reference_table(
+            cursor,
+            "limiter",
+            {
+                column: LIMITER_TYPES.get(column, "TEXT")
+                for column in limiter_columns
+            },
+        )
+        _ensure_reference_table(cursor, "tarif", TARIFF_TYPES)
         cursor.execute(
             "CREATE TABLE IF NOT EXISTS `activity_log` ("
             "`id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, "
@@ -163,6 +667,60 @@ def initialize_database() -> None:
                 "ADD COLUMN `command_preview` VARCHAR(500) NULL AFTER `action`"
             )
         conn.commit()
+
+        cursor.execute(
+            "CREATE TABLE IF NOT EXISTS `workbook_migrations` ("
+            "`source_checksum` CHAR(64) NOT NULL PRIMARY KEY, "
+            "`source_name` VARCHAR(255) NOT NULL, "
+            "`imported_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 "
+            "COLLATE=utf8mb4_unicode_ci"
+        )
+        cursor.execute(
+            "SELECT 1 FROM `workbook_migrations` WHERE `source_checksum` = %s",
+            (source_checksum,),
+        )
+        if cursor.fetchone() is None:
+            imported_customers = _seed_customer_rows(
+                cursor, database_frame, database_columns
+            )
+            imported_references = {}
+            for table_name in REFERENCE_TABLES:
+                frame = workbook_sheets[table_name]
+                imported_references[table_name] = _seed_reference_rows(
+                    cursor, table_name, frame, list(frame.columns)
+                )
+            imported_references["tarif"] = _seed_reference_rows(
+                cursor,
+                "tarif",
+                workbook_sheets["tarif"],
+                TARIFF_COLUMNS,
+            )
+            cursor.execute(
+                "INSERT INTO `workbook_migrations` (`source_checksum`, `source_name`) "
+                "VALUES (%s, %s)",
+                (source_checksum, workbook_path.name),
+            )
+            conn.commit()
+            logger.info(
+                "Imported workbook data: %d customer rows and reference rows %s.",
+                imported_customers,
+                imported_references,
+            )
+            return {
+                "customers": imported_customers,
+                "limiter": imported_references["limiter"],
+                "tarif": imported_references["tarif"],
+                "unchanged": 0,
+            }
+        else:
+            logger.info("Workbook checksum already migrated; skipping data import.")
+            return {
+                "customers": 0,
+                "limiter": 0,
+                "tarif": 0,
+                "unchanged": 1,
+            }
     except Exception:
         conn.rollback()
         raise
@@ -442,6 +1000,196 @@ def cari_data(
     return json.dumps(results, ensure_ascii=False, default=str)
 
 
+USER_CUSTOMER_COLUMNS = (
+    "NCLI",
+    "NAMA",
+    "NOTEL",
+    "ND_REFERENCE",
+    "STO",
+    "ALAMAT",
+    "ASSET_STATUS",
+    "PERIODE_PS",
+    "CITEM",
+    "IS_INDIHOME",
+    "ARPU",
+    "TREMS_REV",
+    "TREMS_REV_REF",
+    "CEK_BAYAR",
+    "BLN_TGK",
+    "TOT_TGK",
+    "UNIT (copy)",
+    "TELDA",
+    "NAMA_AM",
+)
+
+
+def _decimal_or_none(value: object) -> Decimal | None:
+    value = _cell_value(value)
+    if value is None:
+        return None
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
+
+
+def _tariff_condition(customer: Mapping[str, object]) -> str:
+    service_type = str(customer.get("IS_INDIHOME") or "").upper()
+    return (
+        "kolom_s_2p_3p"
+        if re.search(r"\b(?:2P|3P)\b", service_type)
+        else "kolom_s_kosong"
+    )
+
+
+def _customer_tariff_comparison(
+    customer: Mapping[str, object],
+    tariffs: list[Mapping[str, object]],
+) -> dict[str, object] | None:
+    arpu = _decimal_or_none(customer.get("ARPU"))
+    if arpu is None:
+        return None
+
+    condition = _tariff_condition(customer)
+    applicable = [
+        tariff
+        for tariff in tariffs
+        if tariff.get("kondisi") == condition
+        and _decimal_or_none(tariff.get("arpu")) is not None
+    ]
+    if not applicable:
+        return None
+
+    package_name = str(customer.get("CITEM") or "").strip().casefold()
+    matched = next(
+        (
+            tariff
+            for tariff in applicable
+            if package_name
+            in {
+                str(tariff.get("paket") or "").strip().casefold(),
+                str(tariff.get("paket_loy") or "").strip().casefold(),
+            }
+        ),
+        None,
+    )
+    reference = matched or min(
+        applicable,
+        key=lambda tariff: abs(arpu - _decimal_or_none(tariff.get("arpu"))),
+    )
+    reference_arpu = _decimal_or_none(reference.get("arpu"))
+    reference_arpu_ppn = _decimal_or_none(reference.get("arpu_ppn"))
+    customer_arpu_ppn = (arpu * Decimal("1.11")).quantize(Decimal("0.01"))
+    reference_arpu_ppn = (
+        reference_arpu_ppn
+        if reference_arpu_ppn is not None
+        else (reference_arpu * Decimal("1.11")).quantize(Decimal("0.01"))
+    )
+    recommended = min(
+        applicable,
+        key=lambda tariff: abs(arpu - _decimal_or_none(tariff.get("arpu"))),
+    )
+    return {
+        "kondisi": condition,
+        "tarif_acuan": reference.get("paket"),
+        "arpu_tarif": reference_arpu,
+        "arpu_ppn_tarif": reference_arpu_ppn,
+        "selisih_arpu": arpu - reference_arpu,
+        "selisih_arpu_ppn": customer_arpu_ppn - reference_arpu_ppn,
+        "rekomendasi_paket": recommended.get("paket"),
+        "catatan": (
+            "Untuk kondisi 2P/3P, perbandingan mengasumsikan TV tidak digunakan."
+            if condition == "kolom_s_2p_3p"
+            else None
+        ),
+    }
+
+
+def _find_user_customers(search_term: str, *, hssp: bool = False) -> list[dict]:
+    term = search_term.strip()
+    if not term:
+        raise ValueError("Masukkan nama atau nomor pelanggan untuk dicari.")
+    phone_term = re.sub(r"[ ()-]", "", term)
+
+    columns = ", ".join(_quote_identifier(column) for column in USER_CUSTOMER_COLUMNS)
+    search_columns = (
+        ("ND_REFERENCE", "NOTEL")
+        if hssp
+        else ("NAMA", "NOTEL", "ND_REFERENCE")
+    )
+    clauses = []
+    parameters = []
+    for column in search_columns:
+        clauses.append(f"CAST({_quote_identifier(column)} AS CHAR) LIKE %s")
+        search_value = phone_term if column == "NOTEL" else term
+        parameters.append(f"%{search_value}%")
+    with _connection_cursor(dictionary=True) as (_, cursor):
+        cursor.execute(
+            f"SELECT `id`, {columns} FROM `pelanggan` "
+            f"WHERE {' OR '.join(clauses)} ORDER BY `id`",
+            tuple(parameters),
+        )
+        return cursor.fetchall()
+
+
+def _read_tariffs() -> list[dict]:
+    with _connection_cursor(dictionary=True) as (_, cursor):
+        cursor.execute(
+            "SELECT `kondisi`, `paket`, `paket_loy`, `arpu`, `arpu_ppn` "
+            "FROM `tarif` ORDER BY `id`"
+        )
+        return cursor.fetchall()
+
+
+def _user_customer_summary(customer: Mapping[str, object]) -> dict[str, object]:
+    summary = dict(customer)
+    arpu = _decimal_or_none(customer.get("ARPU"))
+    revenue = _decimal_or_none(customer.get("TREMS_REV"))
+    revenue_reference = _decimal_or_none(customer.get("TREMS_REV_REF"))
+    if arpu is not None:
+        summary["ARPU_PPN"] = (arpu * Decimal("1.11")).quantize(
+            Decimal("0.01")
+        )
+    if revenue is not None or revenue_reference is not None:
+        summary["TARIF_KOMPONEN"] = (revenue or Decimal(0)) + (
+            revenue_reference or Decimal(0)
+        )
+    return summary
+
+
+def cari_pelanggan_user_biasa(search_term: str) -> str:
+    """Cari pelanggan Telegram berdasarkan nama, nomor telepon, atau ND."""
+    customers = _find_user_customers(search_term)
+    if not customers:
+        return "Data pelanggan tidak ditemukan."
+    return json.dumps(
+        {"hasil": [_user_customer_summary(customer) for customer in customers]},
+        ensure_ascii=False,
+        default=str,
+    )
+
+
+def cari_hssp_user_biasa(customer_number: str) -> str:
+    """Cari pelanggan berdasarkan ND atau telepon dan bandingkan tarif HSSP."""
+    customers = _find_user_customers(customer_number, hssp=True)
+    if not customers:
+        return "Data pelanggan dengan nomor tersebut tidak ditemukan."
+    tariffs = _read_tariffs()
+    results = []
+    for customer in customers:
+        comparison = _customer_tariff_comparison(customer, tariffs)
+        if comparison is not None:
+            comparison.pop("rekomendasi_paket", None)
+        results.append(
+            {
+                "pelanggan": _user_customer_summary(customer),
+                "perbandingan_tarif": comparison,
+            }
+        )
+    return json.dumps({"hasil": results}, ensure_ascii=False, default=str)
+
+
 def tambah_data(
     kw_ih: str = "",
     asset_status: str = "",
@@ -614,18 +1362,32 @@ def export_ke_excel() -> str:
 
 
 def import_excel_file(file_path: str) -> dict[str, int]:
-    """Insert rows without IDs or with unknown IDs, and update existing IDs."""
-    frame = pd.read_excel(file_path, dtype=object, engine="openpyxl")
+    """Import legacy Excel rows by ID and new workbook rows by NCLI."""
+    with pd.ExcelFile(file_path, engine="openpyxl") as workbook:
+        sheet_names = workbook.sheet_names
+    data_sheet = "database" if "database" in sheet_names else 0
+    frame = pd.read_excel(
+        file_path, sheet_name=data_sheet, dtype=object, engine="openpyxl"
+    )
     if len(frame.index) > EXCEL_IMPORT_MAX_ROWS:
         raise ValueError(
             f"File melebihi batas {EXCEL_IMPORT_MAX_ROWS:,} baris."
         )
 
-    column_names = [column for _, column, _ in EXCEL_FIELDS]
-    normalized_columns = {
-        column.casefold(): column
-        for column in column_names
-    }
+    canonical_columns = [
+        str(column).strip()
+        for column in pd.read_excel(
+            WORKBOOK_PATH,
+            sheet_name="database",
+            nrows=0,
+            dtype=object,
+            engine="openpyxl",
+        ).columns
+    ]
+    if len({column.casefold() for column in canonical_columns}) != len(canonical_columns):
+        raise ValueError("Header workbook sumber memiliki kolom duplikat.")
+    legacy_columns = [column for _, column, _ in EXCEL_FIELDS]
+    normalized_columns = {column.casefold(): column for column in canonical_columns}
     headers = [
         str(header).strip().casefold() if header is not None else ""
         for header in frame.columns
@@ -635,11 +1397,19 @@ def import_excel_file(file_path: str) -> dict[str, int]:
 
     allowed_headers = set(normalized_columns) | {"id"}
     unknown_headers = [header for header in headers if header not in allowed_headers]
-    missing_headers = sorted(set(normalized_columns) - set(headers))
+    provided_columns = {header for header in headers if header != "id"}
+    if set(normalized_columns).issubset(provided_columns):
+        required_columns = set(normalized_columns)
+    else:
+        legacy_headers = {column.casefold() for column in legacy_columns}
+        required_columns = legacy_headers
+    missing_headers = sorted(required_columns - provided_columns)
     if unknown_headers or missing_headers:
         details = []
         if missing_headers:
-            missing = ", ".join(normalized_columns[name] for name in missing_headers)
+            missing = ", ".join(
+                normalized_columns.get(name, name) for name in missing_headers
+            )
             details.append(f"kolom wajib tidak ada: {missing}")
         if unknown_headers:
             unknown = ", ".join(header or "(kosong)" for header in unknown_headers)
@@ -651,9 +1421,12 @@ def import_excel_file(file_path: str) -> dict[str, int]:
         for header in headers
     ]
     has_id_column = "id" in frame.columns
+    column_names = [
+        column for column in frame.columns if column != "id"
+    ]
     import_columns = (["id"] if has_id_column else []) + column_names
     frame = frame[import_columns].astype(object)
-    frame = frame.where(pd.notna(frame), None)
+    frame = frame.map(_cell_value)
 
     parameter_by_column = {
         column: parameter
@@ -661,6 +1434,7 @@ def import_excel_file(file_path: str) -> dict[str, int]:
     }
     validated_rows = []
     seen_ids: set[int] = set()
+    seen_ncli: set[str] = set()
     for row_index, row in enumerate(frame.to_dict(orient="records"), start=2):
         if has_id_column:
             raw_id = row["id"] if "id" in row else None
@@ -687,17 +1461,31 @@ def import_excel_file(file_path: str) -> dict[str, int]:
         else:
             row_id = None
 
-        row = {
-            column: row[column]
-            for column in column_names
-        }
+        row_values = {column: _cell_value(row.get(column)) for column in column_names}
+        ncli = _key_value(row_values.get("NCLI"))
+        if not has_id_column and "NCLI" in row_values and ncli is None:
+            raise ValueError(
+                f"NCLI wajib terisi pada baris Excel {row_index}."
+            )
+        if not has_id_column and ncli is not None:
+            if ncli in seen_ncli:
+                raise ValueError(
+                    f"NCLI duplikat pada workbook pada baris {row_index}."
+                )
+            seen_ncli.add(ncli)
         arguments = {
-            parameter_by_column[column]: row[column]
+            parameter_by_column[column]: row_values[column]
             for column in column_names
+            if column in parameter_by_column
         }
-        values = _record_fields(arguments, validate_numeric=True)
+        values = {
+            column: value
+            for column, value in row_values.items()
+            if value is not None
+        }
+        values.update(_record_fields(arguments, validate_numeric=True))
         if row_id is not None or values:
-            validated_rows.append((row_id, values))
+            validated_rows.append((row_id, ncli, values))
 
     if not validated_rows:
         raise ValueError("Tidak ada baris berisi data untuk diimpor.")
@@ -708,7 +1496,11 @@ def import_excel_file(file_path: str) -> dict[str, int]:
         cursor = conn.cursor()
 
         if has_id_column:
-            update_ids = [row_id for row_id, values in validated_rows if row_id is not None]
+            update_ids = [
+                row_id
+                for row_id, _, _ in validated_rows
+                if row_id is not None
+            ]
             existing_ids: set[int] = set()
             if update_ids:
                 placeholders = ", ".join(["%s"] * len(update_ids))
@@ -720,32 +1512,23 @@ def import_excel_file(file_path: str) -> dict[str, int]:
 
         updated_rows = 0
         inserted_rows = 0
-        insert_columns = list(column_names)
-        insert_query = (
-            "INSERT INTO `pelanggan` ("
-            + ", ".join(_quote_identifier(column) for column in insert_columns)
-            + ") VALUES ("
-            + ", ".join(["%s"] * len(insert_columns))
-            + ")"
-        )
-        insert_with_id_columns = ["id", *insert_columns]
-        insert_with_id_query = (
-            "INSERT INTO `pelanggan` ("
-            + ", ".join(
-                _quote_identifier(column)
-                for column in insert_with_id_columns
-            )
-            + ") VALUES ("
-            + ", ".join(["%s"] * len(insert_with_id_columns))
-            + ")"
-        )
-
-        for row_id, values in validated_rows:
+        for row_id, ncli, values in validated_rows:
             if row_id is not None:
                 if row_id not in existing_ids:
+                    insert_with_id_columns = ["id", *values]
+                    insert_with_id_query = (
+                        "INSERT INTO `pelanggan` ("
+                        + ", ".join(
+                            _quote_identifier(column)
+                            for column in insert_with_id_columns
+                        )
+                        + ") VALUES ("
+                        + ", ".join(["%s"] * len(insert_with_id_columns))
+                        + ")"
+                    )
                     cursor.execute(
                         insert_with_id_query,
-                        tuple([row_id, *(values.get(column) for column in insert_columns)]),
+                        tuple([row_id, *values.values()]),
                     )
                     inserted_rows += 1
                     continue
@@ -761,9 +1544,39 @@ def import_excel_file(file_path: str) -> dict[str, int]:
                 updated_rows += 1
                 continue
 
+            if ncli is not None:
+                cursor.execute(
+                    "SELECT `id` FROM `pelanggan` WHERE `NCLI` = %s "
+                    "ORDER BY `id` LIMIT 1",
+                    (ncli,),
+                )
+                existing = cursor.fetchone()
+                if existing is not None:
+                    assignments = ", ".join(
+                        f"{_quote_identifier(column)} = %s" for column in values
+                    )
+                    cursor.execute(
+                        f"UPDATE `pelanggan` SET {assignments} WHERE `id` = %s",
+                        tuple([*values.values(), existing[0]]),
+                    )
+                    updated_rows += 1
+                    continue
+
+            if not values:
+                continue
+            insert_columns = list(values)
+            insert_query = (
+                "INSERT INTO `pelanggan` ("
+                + ", ".join(
+                    _quote_identifier(column) for column in insert_columns
+                )
+                + ") VALUES ("
+                + ", ".join(["%s"] * len(insert_columns))
+                + ")"
+            )
             cursor.execute(
                 insert_query,
-                tuple(values.get(column) for column in insert_columns),
+                tuple(values[column] for column in insert_columns),
             )
             inserted_rows += 1
 
