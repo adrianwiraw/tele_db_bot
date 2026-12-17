@@ -6,10 +6,10 @@ Python, Google Gemini, MySQL, dan Docker.
 
 ## Versi Saat Ini
 
-- **Versi aktif:** `v2.5.4`
+- **Versi aktif:** `v2.5.5`
 - **Status:** Patch
 - **Tanggal pembaruan:** `2026-12-17`
-- **Ringkasan:** Tampilkan log status dan URL tunnel ngrok pada Docker Compose.
+- **Ringkasan:** Terima nama environment NGROK_BASIC_AUTH di Vercel untuk autentikasi proxy.
 
 ## Aturan Pembaruan Versi
 
@@ -48,6 +48,10 @@ Gunakan **Conventional Commits** dengan format ringkas berikut:
 ```
 
 ## Riwayat Pembaruan (Changelog)
+
+### `v2.5.5` — 2026-12-17
+
+- `fix(deployment):` terima `NGROK_BASIC_AUTH` sebagai fallback untuk autentikasi backend proxy di Vercel.
 
 ### `v2.5.4` — 2026-12-17
 

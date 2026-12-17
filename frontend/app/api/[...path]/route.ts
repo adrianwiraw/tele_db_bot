@@ -191,7 +191,9 @@ function json(payload: unknown, status = 200) {
 async function proxyToDockerBackend(request: NextRequest): Promise<NextResponse | null> {
   const configuredUrl = process.env.BACKEND_API_URL?.trim();
   if (!configuredUrl) return null;
-  const basicAuth = process.env.BACKEND_API_BASIC_AUTH?.trim();
+  const basicAuth =
+    process.env.BACKEND_API_BASIC_AUTH?.trim() ||
+    process.env.NGROK_BASIC_AUTH?.trim();
   const authSeparator = basicAuth?.indexOf(":") ?? -1;
   if (!basicAuth || authSeparator < 1 || authSeparator === basicAuth.length - 1) {
     console.error("Docker backend proxy authentication is not configured.");

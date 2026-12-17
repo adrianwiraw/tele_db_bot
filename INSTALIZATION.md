@@ -215,8 +215,9 @@ Untuk deployment Vercel dengan API dan database Docker lokal:
    gagal, periksa kembali nilai token di `.env`; container berhenti tanpa
    restart loop. Di Vercel **Project Settings →
    Environment Variables**, atur `BACKEND_API_URL` ke alamat tersebut tanpa
-   path, misalnya `https://nama-domain.ngrok-free.app`, dan set
-   `BACKEND_API_BASIC_AUTH` ke nilai `NGROK_BASIC_AUTH` yang sama.
+   path, misalnya `https://nama-domain.ngrok-free.app`. Proxy menerima
+   `NGROK_BASIC_AUTH` yang sudah ada atau `BACKEND_API_BASIC_AUTH` dengan nilai
+   yang sama.
 4. Atur `ADMIN_SESSION_SECRET` yang sama di Vercel dan `.env` lokal. Atur
    `ADMIN_USERNAME`, `ADMIN_PASSWORD`, dan kunci Gemini chatbot admin di
    Vercel; login dilakukan oleh dashboard Vercel, sedangkan backend Docker

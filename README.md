@@ -107,7 +107,8 @@ Basic Auth bukan penggantinya. Isi juga `NGROK_BASIC_AUTH` dengan kredensial
 acak berformat `username:password` (password 8–128 karakter, gunakan karakter
 alfanumerik). Tunnel menerapkan Basic Auth melalui Traffic Policy, bukan flag
 CLI yang sudah deprecated. Salin nilai `NGROK_BASIC_AUTH` ke Environment
-Variables Vercel sebagai `BACKEND_API_BASIC_AUTH`. Salin alamat HTTPS yang
+Variables Vercel; proxy menerima nama `NGROK_BASIC_AUTH` maupun
+`BACKEND_API_BASIC_AUTH`. Salin alamat HTTPS yang
 ditampilkan ngrok, lalu atur `BACKEND_API_URL` di **Vercel Project Settings →
 Environment Variables** ke alamat tersebut
 (contoh: `https://nama-domain.ngrok-free.app`, tanpa path). Simpan dan redeploy.
