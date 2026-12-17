@@ -188,6 +188,76 @@ function json(payload: unknown, status = 200) {
   });
 }
 
+async function proxyToDockerBackend(request: NextRequest): Promise<NextResponse | null> {
+  const configuredUrl = process.env.BACKEND_API_URL?.trim();
+  if (!configuredUrl) return null;
+  const basicAuth = process.env.BACKEND_API_BASIC_AUTH?.trim();
+  const authSeparator = basicAuth?.indexOf(":") ?? -1;
+  if (!basicAuth || authSeparator < 1 || authSeparator === basicAuth.length - 1) {
+    console.error("Docker backend proxy authentication is not configured.");
+    return json({ ok: false, error: "Autentikasi backend belum dikonfigurasi." }, 503);
+  }
+
+  let target: URL;
+  try {
+    const backendUrl = new URL(configuredUrl);
+    if (
+      (backendUrl.protocol !== "https:" && backendUrl.protocol !== "http:") ||
+      backendUrl.username ||
+      backendUrl.password ||
+      backendUrl.pathname !== "/" ||
+      backendUrl.search ||
+      backendUrl.hash ||
+      (process.env.VERCEL === "1" && backendUrl.protocol !== "https:")
+    ) {
+      throw new Error("Invalid backend URL");
+    }
+    target = new URL(
+      `${request.nextUrl.pathname}${request.nextUrl.search}`,
+      `${backendUrl.origin}/`,
+    );
+  } catch {
+    console.error("Docker backend proxy URL is invalid.");
+    return json({ ok: false, error: "Koneksi backend belum dikonfigurasi dengan benar." }, 503);
+  }
+
+  const headers = new Headers();
+  for (const name of ["accept", "content-type", "cookie"]) {
+    const value = request.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  headers.set(
+    "authorization",
+    `Basic ${Buffer.from(basicAuth).toString("base64")}`,
+  );
+  headers.set("ngrok-skip-browser-warning", "true");
+
+  try {
+    const response = await fetch(target, {
+      method: request.method,
+      headers,
+      body: request.method === "GET" ? undefined : await request.arrayBuffer(),
+      cache: "no-store",
+      redirect: "manual",
+    });
+    const responseHeaders = new Headers();
+    for (const name of ["cache-control", "content-disposition", "content-type"]) {
+      const value = response.headers.get(name);
+      if (value) responseHeaders.set(name, value);
+    }
+    return new NextResponse(response.body, {
+      status: response.status,
+      headers: responseHeaders,
+    });
+  } catch (caught) {
+    console.error(
+      "Docker backend request failed.",
+      caught instanceof Error ? caught.name : "UnknownError",
+    );
+    return json({ ok: false, error: "Backend Docker belum dapat dijangkau." }, 503);
+  }
+}
+
 async function recordActivity(
   action: string,
   outcome: "success" | "failed",
@@ -297,6 +367,8 @@ export async function GET(request: NextRequest) {
   if (!(await isAuthenticated(request))) {
     return json({ ok: false, error: "Silakan masuk sebagai admin terlebih dahulu." }, 401);
   }
+  const proxiedResponse = await proxyToDockerBackend(request);
+  if (proxiedResponse) return proxiedResponse;
   const action = request.nextUrl.searchParams.get("action");
   try {
     const pool = getPool();
@@ -316,6 +388,22 @@ export async function GET(request: NextRequest) {
         [limit],
       );
       return json({ ok: true, data: rows });
+    }
+    if (action === "customer") {
+      const id = Number(request.nextUrl.searchParams.get("id"));
+      if (!Number.isInteger(id) || id <= 0) {
+        return json({ ok: false, error: "Nomor pelanggan tidak valid." }, 400);
+      }
+      const columns = await loadCustomerColumns(pool);
+      const [rows] = await pool.query<CustomerRow[]>(
+        `SELECT ${columns.map(quoteIdentifier).join(", ")} ` +
+          "FROM `pelanggan` WHERE `id` = ? LIMIT 1",
+        [id],
+      );
+      if (rows.length === 0) {
+        return json({ ok: false, error: "Pelanggan tidak ditemukan." }, 404);
+      }
+      return json({ ok: true, data: rows[0] });
     }
     if (action === "data") {
       const search = (request.nextUrl.searchParams.get("search") || "").trim();
@@ -503,6 +591,8 @@ export async function POST(request: NextRequest) {
   if (!(await isAuthenticated(request))) {
     return json({ ok: false, error: "Silakan masuk sebagai admin terlebih dahulu." }, 401);
   }
+  const proxiedResponse = await proxyToDockerBackend(request);
+  if (proxiedResponse) return proxiedResponse;
   try {
     const action = request.nextUrl.searchParams.get("action");
     if (action === "import-excel") {

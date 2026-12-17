@@ -6,10 +6,10 @@ Python, Google Gemini, MySQL, dan Docker.
 
 ## Versi Saat Ini
 
-- **Versi aktif:** `v2.3.19`
+- **Versi aktif:** `v2.5.4`
 - **Status:** Patch
-- **Tanggal pembaruan:** `2026-12-15`
-- **Ringkasan:** Sembunyikan logo Gemini pada navbar mobile.
+- **Tanggal pembaruan:** `2026-12-17`
+- **Ringkasan:** Tampilkan log status dan URL tunnel ngrok pada Docker Compose.
 
 ## Aturan Pembaruan Versi
 
@@ -48,6 +48,86 @@ Gunakan **Conventional Commits** dengan format ringkas berikut:
 ```
 
 ## Riwayat Pembaruan (Changelog)
+
+### `v2.5.4` — 2026-12-17
+
+- `fix(deployment):` aktifkan log ngrok ke stdout agar URL tunnel dan status koneksi terlihat pada Docker Compose.
+
+### `v2.5.3` — 2026-12-17
+
+- `fix(deployment):` gunakan Traffic Policy untuk Basic Auth ngrok dan hentikan restart berulang saat autentikasi tunnel gagal.
+
+### `v2.5.2` — 2026-12-17
+
+- `feat(deployment):` teruskan API dashboard Vercel ke service Docker melalui tunnel ngrok opsional dengan autentikasi tunnel dan validasi sesi admin.
+
+### `v2.5.1` — 2026-12-17
+
+- `fix(admin-chat):` prioritaskan konteks pesan terbaru, jelaskan fitur aplikasi secara natural, dan dukung beberapa pencarian baca-saja dalam satu permintaan.
+
+### `v2.5.0` — 2026-12-17
+
+- `feat(admin-chat):` gunakan Gemini tool-calling untuk memahami permintaan bebas dan mengakses fitur admin melalui API yang tervalidasi.
+- `feat(admin-chat):` dukung usulan tambah, ubah, dan hapus pelanggan dengan konfirmasi eksplisit sebelum eksekusi.
+- `docs(admin-chat):` jelaskan batas tool, alur konfirmasi, dan pemrosesan prompt Gemini tanpa meneruskan hasil database.
+
+### `v2.4.1` — 2026-12-17
+
+- `fix(admin-chat):` cari pelanggan saat admin mengirim nama, nomor telepon, atau ND tanpa awalan perintah, serta perjelas respons saat tidak ada kecocokan.
+
+### `v2.4.0` — 2026-12-17
+
+- `feat(admin-chat):` sediakan pencarian data pelanggan, Limiter, Tarif, riwayat aktivitas, HSSP, dan laporan admin melalui chatbot dashboard.
+- `fix(admin-chat):` jelaskan kapabilitas chatbot admin dan pertahankan operasi perubahan data pada fitur dashboard.
+
+### `v2.3.30` — 2026-12-17
+
+- `fix(responsive):` tengahkan pesan `Masukkan pencarian untuk melihat hasil.` pada layar mobile.
+
+### `v2.3.29` — 2026-12-17
+
+- `fix(responsive):` tambahkan ruang bawah pada navigasi halaman Limiter/Tarif di mobile.
+
+### `v2.3.28` — 2026-12-17
+
+- `fix(responsive):` tampilkan baris tabel Limiter/Tarif sebagai kartu berlabel agar terbaca tanpa gulir horizontal di mobile.
+
+### `v2.3.27` — 2026-12-17
+
+- `fix(responsive):` sesuaikan navigasi dan toolbar Limiter/Tarif untuk layar mobile serta besarkan ikon tombol kirim.
+
+### `v2.3.26` — 2026-12-17
+
+- `fix(navigation):` ubah judul hero halaman Pelanggan menjadi `Kelola Pelanggan`.
+
+### `v2.3.25` — 2026-12-16
+
+- `fix(chat):` besarkan tombol kirim dan tengahkan ikon pada chatbot admin.
+- `fix(navigation):` gunakan judul hero yang sesuai untuk setiap navigasi admin.
+
+### `v2.3.24` — 2026-12-16
+
+- `fix(login):` perbesar simbol Gemini dan wadah logonya agar tampil lebih jelas.
+
+### `v2.3.23` — 2026-12-16
+
+- `fix(login):` perbesar simbol Gemini di halaman login agar seukuran logo chatbot.
+
+### `v2.3.22` — 2026-12-16
+
+- `fix(theme):` cegah ikon panah dropdown berulang pada mode gelap dengan
+  mempertahankan latar ikon satu kali.
+
+### `v2.3.21` — 2026-12-16
+
+- `fix(responsive):` cegah judul header dan kontrol dashboard meluap pada
+  layar ponsel, tampilkan hasil pencarian admin sebagai kartu, dan rapikan
+  tombol aksi.
+
+### `v2.3.20` — 2026-12-16
+
+- `fix(responsive):` tampilkan judul Riwayat secara utuh dan pusatkan pesan
+  state kosong pada layar mobile.
 
 ### `v2.3.19` — 2026-12-15
 

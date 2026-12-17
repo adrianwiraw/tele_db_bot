@@ -191,23 +191,51 @@ Restart container yang terkait agar konfigurasi lokal baru diterapkan:
 docker compose restart admin telegram
 ```
 
-Untuk deployment Vercel:
+Untuk deployment Vercel dengan API dan database Docker lokal:
 
 1. Gunakan preset **Next.js**, root directory `frontend`, dan output directory
    default Next.js (jangan set ke `dist`).
-2. Siapkan MySQL terkelola/remote yang dapat dijangkau dari server Vercel.
-   `localhost` dan hostname Compose `mysql` hanya berlaku di jaringan lokal
-   dan tidak dapat dipakai dari Vercel.
-3. Tambahkan `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`,
-   `ADMIN_USERNAME`, `ADMIN_PASSWORD`, dan `ADMIN_SESSION_SECRET` pada
-   **Project Settings → Environment Variables**.
-4. Deploy folder `frontend` sebagai project Next.js. Perubahan environment
-   Vercel dikelola dari dashboard dan baru aktif setelah redeploy.
+2. Buat akun ngrok dan salin **authtoken** dari
+   [dashboard ngrok](https://dashboard.ngrok.com/get-started/your-authtoken)
+   ke `NGROK_AUTHTOKEN` pada `.env` lokal. Ngrok mensyaratkan akun dan token
+   valid; token ini berbeda dari Basic Auth. Isi `NGROK_BASIC_AUTH` dengan
+   kredensial acak berformat `username:password` (password 8–128 karakter,
+   gunakan karakter alfanumerik). Tunnel menerapkan Basic Auth melalui Traffic
+   Policy, bukan flag CLI yang deprecated. Fitur `configs.content` memerlukan
+   Docker Compose v2.23.1 atau lebih baru. Jalankan tunnel ke service admin:
 
-Docker lokal tetap menggunakan database Compose (`DB_HOST=mysql`) dan file
-`.env` di root proyek. Nilai database Vercel dan Docker dapat berbeda; jika
-keduanya harus menampilkan data yang sama, keduanya perlu diarahkan ke database
-remote yang sama dan dapat dijangkau dengan aman dari masing-masing lingkungan.
+   ```bash
+   docker compose --profile tunnel up -d --build admin telegram ngrok
+   docker compose logs -f ngrok
+   ```
+
+   Log ngrok dikirim ke stdout agar URL HTTPS tunnel terlihat di Docker Compose.
+
+3. Jika authtoken valid, salin alamat HTTPS ngrok dari log. Jika autentikasi
+   gagal, periksa kembali nilai token di `.env`; container berhenti tanpa
+   restart loop. Di Vercel **Project Settings →
+   Environment Variables**, atur `BACKEND_API_URL` ke alamat tersebut tanpa
+   path, misalnya `https://nama-domain.ngrok-free.app`, dan set
+   `BACKEND_API_BASIC_AUTH` ke nilai `NGROK_BASIC_AUTH` yang sama.
+4. Atur `ADMIN_SESSION_SECRET` yang sama di Vercel dan `.env` lokal. Atur
+   `ADMIN_USERNAME`, `ADMIN_PASSWORD`, dan kunci Gemini chatbot admin di
+   Vercel; login dilakukan oleh dashboard Vercel, sedangkan backend Docker
+   memvalidasi cookie sesi yang diteruskan.
+5. Redeploy project Vercel setelah menyimpan environment variable.
+
+Vercel hanya meneruskan API data melalui tunnel; login dan chatbot admin tetap
+dijalankan oleh Vercel. MySQL tidak diekspos ke internet dan tetap berada pada
+jaringan internal Compose. Alamat ngrok gratis dapat berubah setelah tunnel
+dibuat ulang; perbarui `BACKEND_API_URL` di Vercel dan redeploy jika alamatnya
+berubah. Matikan tunnel ketika tidak dipakai dengan
+`docker compose --profile tunnel stop ngrok`.
+Unggahan workbook besar tetap sebaiknya dilakukan dari dashboard lokal karena
+batas ukuran request Vercel lebih kecil daripada batas impor aplikasi.
+
+Untuk deployment Vercel tanpa tunnel, atur `DB_HOST`, `DB_PORT`, `DB_USER`,
+`DB_PASSWORD`, dan `DB_NAME` di Vercel ke database terkelola/remote yang dapat
+dijangkau dengan aman. Host `localhost` dan hostname Compose `mysql` tidak
+dapat dijangkau dari Vercel.
 
 Periksa status container dan log:
 

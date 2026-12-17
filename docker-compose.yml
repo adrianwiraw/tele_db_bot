@@ -47,5 +47,36 @@ services:
       # Override DB_HOST agar mengarah ke nama service di Docker Compose
       DB_HOST: mysql
 
+  ngrok:
+    image: ngrok/ngrok:latest
+    container_name: telegram_db_ngrok
+    restart: "no"
+    profiles:
+      - tunnel
+    depends_on:
+      admin:
+        condition: service_started
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
+    configs:
+      - source: ngrok_traffic_policy
+        target: /etc/ngrok/traffic-policy.yml
+    command:
+      - http
+      - admin:3000
+      - --traffic-policy-file=/etc/ngrok/traffic-policy.yml
+      - --log=stdout
+      - --log-level=info
+
+configs:
+  ngrok_traffic_policy:
+    content: |
+      on_http_request:
+        - actions:
+            - type: basic-auth
+              config:
+                credentials:
+                  - "${NGROK_BASIC_AUTH:-}"
+
 volumes:
   mysql_data:
