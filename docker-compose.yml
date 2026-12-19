@@ -36,7 +36,7 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: telegram_db_bot
+    container_name: telegram_db_backend
     restart: unless-stopped
     depends_on:
       mysql:

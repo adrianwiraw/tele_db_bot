@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createHash } from "node:crypto";
 import {
   CustomerRow,
   DatabaseResult,
@@ -6,11 +7,105 @@ import {
   quoteIdentifier,
 } from "../../../lib/database";
 import { isAuthenticated } from "../../../lib/admin-auth";
+import {
+  applyLoginRateLimit,
+  verifyInternalRateLimitSecret,
+} from "../../../lib/login-rate-limit";
+import { createXlsxWorkbook } from "../../../lib/xlsx";
+import { userVisibleError } from "../../../lib/user-messages";
 
 export const runtime = "nodejs";
 
 const maxWorkbookUploadBytes = 50 * 1024 * 1024;
 const maxMultipartOverheadBytes = 1024 * 1024;
+const maxActivityCleanupRows = 10_000;
+const telegramUserIdPattern = /^[1-9]\d{0,15}$/;
+
+const activityBackupFields = [
+  "id",
+  "created_at",
+  "created_at_wib",
+  "telegram_user_id",
+  "telegram_name",
+  "telegram_username",
+  "action",
+  "command_preview",
+  "target_id",
+  "outcome",
+] as const;
+
+const activityBackupColumnLabels: Record<(typeof activityBackupFields)[number], string> = {
+  id: "ID Riwayat",
+  created_at: "Waktu (UTC)",
+  created_at_wib: "Waktu (WIB)",
+  telegram_user_id: "ID Telegram",
+  telegram_name: "Nama Telegram",
+  telegram_username: "Username Telegram",
+  action: "Aksi",
+  command_preview: "Pratinjau (disamarkan)",
+  target_id: "ID Target",
+  outcome: "Hasil",
+};
+
+function isValidCalendarDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return year >= 1000
+    && date.getUTCFullYear() === year
+    && date.getUTCMonth() === month - 1
+    && date.getUTCDate() === day;
+}
+
+function mysqlUtcBoundary(value: string, nextDay = false): string {
+  const date = new Date(`${value}T00:00:00.000+07:00`);
+  if (nextDay) date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 19).replace("T", " ");
+}
+
+function activityDateRange(body: Record<string, unknown>) {
+  const fromDate = body.fromDate;
+  const toDate = body.toDate;
+  if (
+    !isValidCalendarDate(fromDate) ||
+    !isValidCalendarDate(toDate) ||
+    fromDate > toDate
+  ) {
+    return null;
+  }
+  return {
+    fromDate,
+    toDate,
+    startUtc: mysqlUtcBoundary(fromDate),
+    endUtc: mysqlUtcBoundary(toDate, true),
+  };
+}
+
+function expectedActivityCount(value: unknown): number | null {
+  return typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value > 0 &&
+    value <= maxActivityCleanupRows
+    ? value
+    : null;
+}
+
+function activitySnapshotHash(rows: readonly CustomerRow[]): string {
+  const snapshot = rows.map((row) =>
+    activityBackupFields.map((field) => {
+      const value = row[field];
+      return value instanceof Date ? value.toISOString() : value ?? null;
+    }),
+  );
+  return createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+}
+
+const activityRangeSelect =
+  "SELECT `id`, `created_at`, " +
+  "DATE_FORMAT(DATE_ADD(`created_at`, INTERVAL 7 HOUR), '%Y-%m-%d %H:%i:%s') " +
+  "AS `created_at_wib`, `telegram_user_id`, `telegram_name`, " +
+  "`telegram_username`, `action`, `command_preview`, `target_id`, `outcome` " +
+  "FROM `activity_log` WHERE `created_at` >= ? AND `created_at` < ?";
 
 const fieldMap: Record<string, string> = {
   kw_ih: "KW_IH",
@@ -42,6 +137,7 @@ const referenceTables = new Set([
   "limiter",
   "tarif",
 ]);
+const customerPageSize = 50;
 const referencePageSize = 50;
 const stringLimits: Record<string, number> = {
   ASSET_STATUS: 255,
@@ -60,6 +156,24 @@ const stringLimits: Record<string, number> = {
   NAMA_AM: 255,
   ND_REFERENCE: 255,
   "UNIT (copy)": 255,
+};
+const customerFieldLabels: Record<string, string> = {
+  ASSET_STATUS: "Status layanan",
+  PERIODE_PS: "Periode layanan",
+  STO: "Lokasi layanan",
+  TELDA: "Wilayah",
+  CITEM: "Paket layanan",
+  IS_INDIHOME: "Jenis layanan",
+  NOTEL: "Nomor telepon",
+  ADDON: "Layanan tambahan",
+  ALAMAT: "Alamat",
+  CEK_BAYAR: "Status pembayaran",
+  "CEK_HSSP (copy)": "Status HSSP",
+  LOY_PROGRAM: "Program loyalitas",
+  NAMA: "Nama pelanggan",
+  NAMA_AM: "Nama pengelola",
+  ND_REFERENCE: "Nomor ND",
+  "UNIT (copy)": "Unit",
 };
 const namePattern = /^[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9 .,'&()/-]{1,254}$/;
 const phonePattern = /^(?:08\d{8,11}|\+62\d{9,13})$/;
@@ -156,27 +270,20 @@ function tariffComparison(customer: CustomerRow, tariffs: Tariff[]) {
   };
 }
 
-function csvCell(value: unknown): string {
-  let text = value === null || value === undefined ? "" : String(value);
-  if (/^[=+\-@]/.test(text)) text = `'${text}`;
-  return `"${text.replace(/"/g, '""')}"`;
-}
-
-function csvResponse(
+function xlsxResponse(
   filename: string,
+  worksheetName: string,
   rows: Array<Record<string, unknown>>,
   emptyColumns: readonly string[] = [],
 ) {
   const columns = rows.length > 0 ? Object.keys(rows[0]) : [...emptyColumns];
-  const contents = [
-    columns.map(csvCell).join(","),
-    ...rows.map((row) => columns.map((column) => csvCell(row[column])).join(",")),
-  ].join("\r\n");
-  return new NextResponse(`\uFEFF${contents}`, {
+  const workbook = createXlsxWorkbook(worksheetName, columns, rows);
+  return new NextResponse(Buffer.from(workbook), {
     headers: {
       "Cache-Control": "no-store",
       "Content-Disposition": `attachment; filename="${filename}"`,
-      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Type":
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     },
   });
 }
@@ -197,7 +304,10 @@ async function proxyToDockerBackend(request: NextRequest): Promise<NextResponse 
   const authSeparator = basicAuth?.indexOf(":") ?? -1;
   if (!basicAuth || authSeparator < 1 || authSeparator === basicAuth.length - 1) {
     console.error("Docker backend proxy authentication is not configured.");
-    return json({ ok: false, error: "Autentikasi backend belum dikonfigurasi." }, 503);
+    return json({
+      ok: false,
+      error: "Layanan data belum siap. Silakan hubungi pengelola.",
+    }, 503);
   }
 
   let target: URL;
@@ -220,7 +330,10 @@ async function proxyToDockerBackend(request: NextRequest): Promise<NextResponse 
     );
   } catch {
     console.error("Docker backend proxy URL is invalid.");
-    return json({ ok: false, error: "Koneksi backend belum dikonfigurasi dengan benar." }, 503);
+    return json({
+      ok: false,
+      error: "Koneksi ke layanan data bermasalah. Silakan hubungi pengelola.",
+    }, 503);
   }
 
   const headers = new Headers();
@@ -243,7 +356,12 @@ async function proxyToDockerBackend(request: NextRequest): Promise<NextResponse 
       redirect: "manual",
     });
     const responseHeaders = new Headers();
-    for (const name of ["cache-control", "content-disposition", "content-type"]) {
+    for (const name of [
+      "cache-control",
+      "content-disposition",
+      "content-type",
+      "x-activity-backup-hash",
+    ]) {
       const value = response.headers.get(name);
       if (value) responseHeaders.set(name, value);
     }
@@ -256,7 +374,10 @@ async function proxyToDockerBackend(request: NextRequest): Promise<NextResponse 
       "Docker backend request failed.",
       caught instanceof Error ? caught.name : "UnknownError",
     );
-    return json({ ok: false, error: "Backend Docker belum dapat dijangkau." }, 503);
+    return json({
+      ok: false,
+      error: "Layanan data sedang tidak dapat dihubungi. Silakan coba beberapa saat lagi.",
+    }, 503);
   }
 }
 
@@ -378,23 +499,98 @@ export async function GET(request: NextRequest) {
       await pool.query("SELECT 1");
       return json({ ok: true, database: "connected" });
     }
+    if (action === "telegram-access") {
+      const telegramUserId = request.nextUrl.searchParams.get("telegram_user_id");
+      if (
+        telegramUserId !== null &&
+        (!telegramUserIdPattern.test(telegramUserId) ||
+          !Number.isSafeInteger(Number(telegramUserId)))
+      ) {
+        return json({ ok: false, error: "ID Telegram harus berupa angka yang valid." }, 400);
+      }
+      const whereClause = telegramUserId === null
+        ? ""
+        : " WHERE `telegram_user_id` = ?";
+      const parameters = telegramUserId === null ? [] : [telegramUserId];
+      const [countRows] = await pool.query<CustomerRow[]>(
+        `SELECT COUNT(*) AS \`total\` FROM \`telegram_user_access\`${whereClause}`,
+        parameters,
+      );
+      const [rows] = await pool.query<CustomerRow[]>(
+        "SELECT CAST(`telegram_user_id` AS CHAR) AS `telegram_user_id`, " +
+          "`status`, `source`, `updated_at` " +
+          `FROM \`telegram_user_access\`${whereClause} ` +
+          "ORDER BY FIELD(`status`, 'allowed', 'blocked', 'revoked'), `telegram_user_id` " +
+          "LIMIT 100",
+        parameters,
+      );
+      return json({
+        ok: true,
+        data: rows,
+        total: Number(countRows[0]?.total || 0),
+        limit: 100,
+      });
+    }
     if (action === "logs") {
       const requestedLimit = Number(request.nextUrl.searchParams.get("limit") || 100);
       const limit = Number.isFinite(requestedLimit)
         ? Math.min(Math.max(Math.trunc(requestedLimit), 1), 100)
         : 100;
+      const telegramUserId = request.nextUrl.searchParams.get("telegram_user_id");
+      const search = (request.nextUrl.searchParams.get("search") || "").trim();
+      if (
+        telegramUserId !== null &&
+        (!/^[1-9]\d{0,15}$/.test(telegramUserId) ||
+          !Number.isSafeInteger(Number(telegramUserId)))
+      ) {
+        return json({ ok: false, error: "ID Telegram harus berupa angka yang valid." }, 400);
+      }
+      if (search.length > 255) {
+        return json({ ok: false, error: "Kata kunci riwayat maksimal 255 karakter." }, 400);
+      }
+
+      const conditions: string[] = [];
+      const parameters: (number | string)[] = [];
+      if (telegramUserId !== null) {
+        conditions.push("`telegram_user_id` = ?");
+        parameters.push(telegramUserId);
+      }
+      if (search) {
+        const escapedSearch = search.replace(/[!%_]/g, "!$&");
+        const searchPattern = `%${escapedSearch}%`;
+        conditions.push(
+          "(" +
+            "CAST(`telegram_user_id` AS CHAR) LIKE ? ESCAPE '!' OR " +
+            "`telegram_name` LIKE ? ESCAPE '!' OR " +
+            "`telegram_username` LIKE ? ESCAPE '!' OR " +
+            "`action` LIKE ? ESCAPE '!' OR " +
+            "`command_preview` LIKE ? ESCAPE '!'" +
+          ")",
+        );
+        parameters.push(
+          searchPattern,
+          searchPattern,
+          searchPattern,
+          searchPattern,
+          searchPattern,
+        );
+      }
+      const whereClause = conditions.length > 0
+        ? ` WHERE ${conditions.join(" AND ")}`
+        : "";
+      parameters.push(limit);
       const [rows] = await pool.query<CustomerRow[]>(
         "SELECT `id`, `telegram_user_id`, `telegram_name`, `telegram_username`, " +
           "`action`, `command_preview`, `target_id`, `outcome`, `created_at` " +
-          "FROM `activity_log` ORDER BY `id` DESC LIMIT ?",
-        [limit],
+          `FROM \`activity_log\`${whereClause} ORDER BY \`id\` DESC LIMIT ?`,
+        parameters,
       );
       return json({ ok: true, data: rows });
     }
     if (action === "customer") {
       const id = Number(request.nextUrl.searchParams.get("id"));
       if (!Number.isInteger(id) || id <= 0) {
-        return json({ ok: false, error: "Nomor pelanggan tidak valid." }, 400);
+        return json({ ok: false, error: "ID pelanggan tidak valid. Muat ulang data, lalu coba lagi." }, 400);
       }
       const columns = await loadCustomerColumns(pool);
       const [rows] = await pool.query<CustomerRow[]>(
@@ -409,6 +605,16 @@ export async function GET(request: NextRequest) {
     }
     if (action === "data") {
       const search = (request.nextUrl.searchParams.get("search") || "").trim();
+      const requestedPage = Number(request.nextUrl.searchParams.get("page") || 1);
+      const pageInput = Number.isFinite(requestedPage)
+        ? Math.max(Math.trunc(requestedPage), 1)
+        : 1;
+      const requestedPageSize = Number(
+        request.nextUrl.searchParams.get("limit") || customerPageSize,
+      );
+      const pageSize = Number.isFinite(requestedPageSize)
+        ? Math.min(Math.max(Math.trunc(requestedPageSize), 1), 100)
+        : customerPageSize;
       const values: string[] = [];
       const [columnRows] = await pool.query<CustomerRow[]>(
         "SHOW COLUMNS FROM `pelanggan`",
@@ -416,23 +622,37 @@ export async function GET(request: NextRequest) {
       const columns = columnRows
         .map((column) => String(column.Field))
         .filter((column) => column !== "source_key");
-      let sql = `SELECT ${columns.map(quoteIdentifier).join(", ")} FROM \`pelanggan\``;
+      let where = "";
       if (search) {
         const clauses = columns.map((column) => {
           values.push(`%${search}%`);
           return `CAST(${quoteIdentifier(column)} AS CHAR) LIKE ?`;
         });
-        sql += ` WHERE ${clauses.join(" OR ")}`;
+        where = ` WHERE ${clauses.join(" OR ")}`;
       }
-      sql += " ORDER BY `id` DESC";
-      const [rows] = await pool.query<CustomerRow[]>(sql, values);
-      return json({ ok: true, columns, data: rows });
+      const [countRows] = await pool.query<CustomerRow[]>(
+        `SELECT COUNT(*) AS \`total\` FROM \`pelanggan\`${where}`,
+        values,
+      );
+      const total = Number(countRows[0]?.total || 0);
+      const pageCount = Math.max(Math.ceil(total / pageSize), 1);
+      const page = Math.min(pageInput, pageCount);
+      const offset = (page - 1) * pageSize;
+      const [rows] = await pool.query<CustomerRow[]>(
+        `SELECT ${columns.map(quoteIdentifier).join(", ")} FROM \`pelanggan\`${where} ` +
+          "ORDER BY `id` DESC LIMIT ? OFFSET ?",
+        [...values, pageSize, offset],
+      );
+      return json({ ok: true, columns, data: rows, total, page, pageSize });
     }
     if (action === "admin-search") {
       const searchType = request.nextUrl.searchParams.get("type");
       const search = (request.nextUrl.searchParams.get("search") || "").trim();
       if (searchType !== "cari" && searchType !== "hssp") {
-        return json({ ok: false, error: "Jenis pencarian admin tidak dikenali." }, 400);
+        return json({
+          ok: false,
+          error: "Pilihan pencarian belum tersedia. Muat ulang halaman, lalu coba lagi.",
+        }, 400);
       }
       if (!search) {
         return json({ ok: false, error: "Masukkan nama atau nomor pelanggan." }, 400);
@@ -474,7 +694,7 @@ export async function GET(request: NextRequest) {
             "WHERE UPPER(TRIM(CAST(`CEK_BAYAR` AS CHAR))) = 'BAYAR NOK' " +
             "ORDER BY CAST(`TOT_TGK` AS DECIMAL(18,2)) DESC",
         );
-        return csvResponse("data-tunggakan.csv", rows, columns);
+        return xlsxResponse("data-tunggakan.xlsx", "Tunggakan", rows, columns);
       }
       if (report === "hssp") {
         const columns = await loadCustomerColumns(pool);
@@ -506,7 +726,7 @@ export async function GET(request: NextRequest) {
             if (rightDifference === null) return -1;
             return Math.abs(rightDifference) - Math.abs(leftDifference);
           });
-        return csvResponse("data-hssp-selisih.csv", data, [
+        return xlsxResponse("data-hssp-selisih.xlsx", "Selisih HSSP", data, [
           ...columns,
           "ARPU_PPN",
           "selisih_arpu",
@@ -515,12 +735,18 @@ export async function GET(request: NextRequest) {
           "catatan",
         ]);
       }
-      return json({ ok: false, error: "Jenis unduhan admin tidak dikenali." }, 400);
+      return json({
+        ok: false,
+        error: "Jenis laporan belum tersedia. Muat ulang halaman, lalu coba lagi.",
+      }, 400);
     }
     if (action === "reference") {
       const table = request.nextUrl.searchParams.get("table") || "";
       if (!referenceTables.has(table)) {
-        return json({ ok: false, error: "Tabel referensi tidak dikenali." }, 400);
+        return json({
+          ok: false,
+          error: "Data referensi yang diminta belum tersedia.",
+        }, 400);
       }
 
       const requestedPage = Number(request.nextUrl.searchParams.get("page") || 1);
@@ -536,7 +762,10 @@ export async function GET(request: NextRequest) {
         .map((column) => String(column.Field))
         .filter((column) => column !== "source_key");
       if (columns.length === 0) {
-        return json({ ok: false, error: "Struktur tabel referensi belum tersedia." }, 503);
+        return json({
+          ok: false,
+          error: "Data referensi belum siap ditampilkan. Silakan coba lagi nanti.",
+        }, 503);
       }
 
       const values: string[] = [];
@@ -572,16 +801,24 @@ export async function GET(request: NextRequest) {
         total,
       });
     }
-    return json({ ok: false, error: "Layanan yang diminta tidak ditemukan." }, 404);
+    return json({ ok: false, error: "Fitur yang diminta belum tersedia." }, 404);
   } catch (caught) {
-    if (action === "admin-search" || action === "admin-download") {
+    if (
+      action === "admin-search" ||
+      action === "admin-download" ||
+      action === "telegram-access"
+    ) {
       console.error(
-        "Admin workbook request failed.",
+        action === "telegram-access"
+          ? "Telegram access list request failed."
+          : "Admin workbook request failed.",
         caught instanceof Error ? caught.name : "UnknownError",
       );
     }
     const error = action === "reference"
       ? "Data referensi belum dapat dimuat."
+      : action === "telegram-access"
+        ? "Daftar akses Telegram belum dapat dimuat."
       : action === "admin-search" || action === "admin-download"
         ? "Fitur pencarian atau unduhan admin belum dapat digunakan."
         : "Data pelanggan belum dapat dimuat.";
@@ -590,6 +827,47 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  if (request.nextUrl.pathname === "/api/login-limit") {
+    if (!verifyInternalRateLimitSecret(request.headers.get("x-admin-rate-limit-secret"))) {
+      return json({ ok: false, error: "Sesi admin tidak valid. Silakan masuk kembali." }, 401);
+    }
+    let body: Record<string, unknown>;
+    try {
+      const parsed: unknown = await request.json();
+      body = parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : {};
+    } catch {
+      return json({ ok: false, error: "Permintaan belum dapat diproses." }, 400);
+    }
+    const action = body.action;
+    const username = typeof body.username === "string" ? body.username.trim() : "";
+    const clientIp = typeof body.clientIp === "string" ? body.clientIp.trim() : "";
+    if (
+      (action !== "reserve" && action !== "clear") ||
+      username.length > 255 ||
+      clientIp.length > 64
+    ) {
+      return json({ ok: false, error: "Permintaan belum dapat diproses." }, 400);
+    }
+    try {
+      const retryAfter = await applyLoginRateLimit(action, username, clientIp);
+      if (retryAfter > 0) {
+        const response = json({ ok: false, error: "Terlalu banyak percobaan masuk." }, 429);
+        response.headers.set("Retry-After", String(retryAfter));
+        return response;
+      }
+      return json({ ok: true });
+    } catch (caught) {
+      console.error(
+        "Admin login rate-limit storage failed.",
+        caught instanceof Error ? caught.name : "UnknownError",
+      );
+      return json({
+        ok: false,
+        error: "Proses masuk sementara belum tersedia. Silakan coba beberapa saat lagi.",
+      }, 503);
+    }
+  }
+
   if (!(await isAuthenticated(request))) {
     return json({ ok: false, error: "Silakan masuk sebagai admin terlebih dahulu." }, 401);
   }
@@ -601,7 +879,7 @@ export async function POST(request: NextRequest) {
       const requestLength = request.headers.get("content-length");
       if (!requestLength || !/^\d+$/.test(requestLength)) {
         return json(
-          { ok: false, error: "Ukuran unggahan tidak dapat diverifikasi." },
+          { ok: false, error: "Ukuran file belum dapat diperiksa. Silakan unggah ulang." },
           411,
         );
       }
@@ -626,7 +904,10 @@ export async function POST(request: NextRequest) {
 
       const secret = process.env.ADMIN_SESSION_SECRET?.trim();
       if (!secret) {
-        return json({ ok: false, error: "Layanan impor belum dikonfigurasi." }, 503);
+        return json({
+          ok: false,
+          error: "Fitur impor workbook belum siap. Silakan hubungi pengelola.",
+        }, 503);
       }
 
       const importResponse = await fetch("http://telegram:8000/import-excel", {
@@ -641,13 +922,14 @@ export async function POST(request: NextRequest) {
       });
       const importPayload = await importResponse.json().catch(() => ({}));
       if (!importResponse.ok) {
+        const importError = userVisibleError(
+          importPayload.error,
+          "Workbook belum dapat diproses. Periksa format file lalu coba lagi.",
+        );
         return json(
           {
             ok: false,
-            error:
-              typeof importPayload.error === "string"
-                ? importPayload.error
-                : "Workbook belum dapat diimpor.",
+            error: importError.message,
           },
           importResponse.status,
         );
@@ -661,7 +943,8 @@ export async function POST(request: NextRequest) {
           "Workbook imported but its activity could not be recorded.",
           caught instanceof Error ? caught.name : "UnknownError",
         );
-        auditWarning = "Workbook terimpor, tetapi riwayat aktivitas gagal disimpan.";
+        auditWarning =
+          "Workbook berhasil diimpor, tetapi aktivitasnya belum tercatat pada riwayat.";
       }
 
       return json({
@@ -674,10 +957,222 @@ export async function POST(request: NextRequest) {
     const body = await readJson(request);
     const pool = getPool();
 
+    if (action === "telegram-access") {
+      const rawTelegramUserId = body.telegramUserId;
+      const telegramUserId = typeof rawTelegramUserId === "string"
+        ? rawTelegramUserId.trim()
+        : typeof rawTelegramUserId === "number" && Number.isSafeInteger(rawTelegramUserId)
+          ? String(rawTelegramUserId)
+          : "";
+      const status = body.status;
+      const statusLabels = {
+        allowed: "diizinkan",
+        blocked: "diblokir",
+        revoked: "dicabut aksesnya",
+      } as const;
+      if (body.confirm !== true) {
+        return json({ ok: false, error: "Konfirmasi perubahan akses Telegram belum diberikan." }, 400);
+      }
+      if (
+        !telegramUserIdPattern.test(telegramUserId) ||
+        !Number.isSafeInteger(Number(telegramUserId)) ||
+        (status !== "allowed" && status !== "blocked" && status !== "revoked")
+      ) {
+        return json({ ok: false, error: "ID Telegram atau status akses tidak valid." }, 400);
+      }
+
+      const connection = await pool.getConnection();
+      let transactionStarted = false;
+      try {
+        await connection.beginTransaction();
+        transactionStarted = true;
+        await connection.execute(
+          "INSERT INTO `telegram_user_access` " +
+            "(`telegram_user_id`, `status`, `source`) VALUES (?, ?, 'admin') " +
+            "ON DUPLICATE KEY UPDATE `status` = VALUES(`status`), " +
+            "`source` = 'admin', `updated_at` = CURRENT_TIMESTAMP",
+          [telegramUserId, status],
+        );
+        await connection.execute(
+          "INSERT INTO `activity_log` " +
+            "(`telegram_user_id`, `telegram_name`, `telegram_username`, `action`, " +
+            "`command_preview`, `target_id`, `outcome`) " +
+            "VALUES (NULL, NULL, NULL, 'web_telegram_access_update', ?, NULL, 'success')",
+          [`Akses bot untuk ID Telegram ${telegramUserId} diubah menjadi ${statusLabels[status]}.`],
+        );
+        await connection.commit();
+        transactionStarted = false;
+        return json({
+          ok: true,
+          message: `ID Telegram ${telegramUserId} sekarang ${statusLabels[status]}. Perubahan berlaku pada pesan bot berikutnya tanpa restart.`,
+          data: { telegram_user_id: telegramUserId, status, source: "admin" },
+        });
+      } catch (caught) {
+        if (transactionStarted) await connection.rollback();
+        throw caught;
+      } finally {
+        connection.release();
+      }
+    }
+
+    if (action === "activity-cleanup-preview") {
+      const range = activityDateRange(body);
+      if (!range) {
+        return json({ ok: false, error: "Pilih rentang tanggal WIB yang valid." }, 400);
+      }
+      const connection = await pool.getConnection();
+      try {
+        await connection.query("SET time_zone = '+00:00'");
+        const [rows] = await connection.query<CustomerRow[]>(
+          "SELECT COUNT(*) AS `count` FROM `activity_log` " +
+            "WHERE `created_at` >= ? AND `created_at` < ?",
+          [range.startUtc, range.endUtc],
+        );
+        const count = Number(rows[0]?.count || 0);
+        if (!Number.isSafeInteger(count) || count < 0) {
+          throw new Error("Activity preview count is invalid.");
+        }
+        return json({
+          ok: true,
+          data: {
+            count,
+            maxRows: maxActivityCleanupRows,
+            fromDate: range.fromDate,
+            toDate: range.toDate,
+          },
+        });
+      } finally {
+        connection.release();
+      }
+    }
+
+    if (action === "activity-cleanup-backup") {
+      const range = activityDateRange(body);
+      const expectedCount = expectedActivityCount(body.expectedCount);
+      if (!range || !expectedCount) {
+        return json({ ok: false, error: "Rentang tanggal atau jumlah aktivitas tidak valid." }, 400);
+      }
+      const connection = await pool.getConnection();
+      try {
+        await connection.query("SET time_zone = '+00:00'");
+        const [rows] = await connection.query<CustomerRow[]>(
+          `${activityRangeSelect} ORDER BY \`id\` ASC LIMIT ${maxActivityCleanupRows + 1}`,
+          [range.startUtc, range.endUtc],
+        );
+        if (rows.length !== expectedCount) {
+          return json({
+            ok: false,
+            error: "Jumlah aktivitas berubah sejak pratinjau. Minta pratinjau baru sebelum mengunduh backup.",
+          }, 409);
+        }
+        const snapshotHash = activitySnapshotHash(rows);
+        const workbookRows = rows.map((row) =>
+          Object.fromEntries(
+            activityBackupFields.map((field) => [
+              activityBackupColumnLabels[field],
+              row[field] instanceof Date ? row[field].toISOString() : row[field],
+            ]),
+          ),
+        );
+        const workbook = createXlsxWorkbook(
+          "Backup Riwayat",
+          activityBackupFields.map((field) => activityBackupColumnLabels[field]),
+          workbookRows,
+        );
+        return new NextResponse(Buffer.from(workbook), {
+          status: 200,
+          headers: {
+            "Cache-Control": "no-store",
+            "Content-Disposition":
+              `attachment; filename="backup-riwayat-${range.fromDate}-${range.toDate}.xlsx"`,
+            "Content-Type":
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "X-Activity-Backup-Hash": snapshotHash,
+          },
+        });
+      } finally {
+        connection.release();
+      }
+    }
+
+    if (action === "activity-cleanup-delete") {
+      const range = activityDateRange(body);
+      const expectedCount = expectedActivityCount(body.expectedCount);
+      const backupHash = typeof body.backupHash === "string" ? body.backupHash : "";
+      if (body.confirm !== true) {
+        return json({ ok: false, error: "Konfirmasi penghapusan riwayat belum diberikan." }, 400);
+      }
+      if (!range || !expectedCount || !/^[a-f0-9]{64}$/.test(backupHash)) {
+        return json({ ok: false, error: "Pratinjau atau backup riwayat tidak valid. Siapkan ulang penghapusan." }, 400);
+      }
+
+      const connection = await pool.getConnection();
+      let transactionStarted = false;
+      try {
+        await connection.beginTransaction();
+        transactionStarted = true;
+        await connection.query("SET time_zone = '+00:00'");
+        const [rows] = await connection.query<CustomerRow[]>(
+          `${activityRangeSelect} ORDER BY \`id\` ASC LIMIT ${maxActivityCleanupRows + 1} FOR UPDATE`,
+          [range.startUtc, range.endUtc],
+        );
+        if (rows.length !== expectedCount) {
+          await connection.rollback();
+          transactionStarted = false;
+          return json({
+            ok: false,
+            error: "Jumlah aktivitas berubah sejak pratinjau. Tidak ada data yang dihapus; siapkan pratinjau dan backup baru.",
+          }, 409);
+        }
+        if (activitySnapshotHash(rows) !== backupHash) {
+          await connection.rollback();
+          transactionStarted = false;
+          return json({
+            ok: false,
+            error: "Isi riwayat berubah setelah backup dibuat. Tidak ada data yang dihapus; unduh backup baru sebelum mencoba lagi.",
+          }, 409);
+        }
+
+        const ids = rows.map((row) => Number(row.id));
+        if (ids.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
+          throw new Error("Activity record IDs are invalid.");
+        }
+        const [deleteResult] = await connection.execute<DatabaseResult>(
+          `DELETE FROM \`activity_log\` WHERE \`id\` IN (${ids.map(() => "?").join(", ")})`,
+          ids,
+        );
+        if (deleteResult.affectedRows !== expectedCount) {
+          throw new Error("Deleted activity count did not match the preview.");
+        }
+        await connection.execute(
+          "INSERT INTO `activity_log` " +
+            "(`telegram_user_id`, `telegram_name`, `telegram_username`, `action`, " +
+            "`command_preview`, `target_id`, `outcome`) " +
+            "VALUES (NULL, NULL, NULL, ?, ?, NULL, 'success')",
+          [
+            "web_delete_activity_range",
+            `Hapus riwayat ${range.fromDate} s.d. ${range.toDate} WIB (${expectedCount} aktivitas). Backup Excel diunduh.`,
+          ],
+        );
+        await connection.commit();
+        transactionStarted = false;
+        return json({
+          ok: true,
+          message: `${expectedCount} aktivitas pada ${range.fromDate} sampai ${range.toDate} WIB berhasil dihapus setelah backup dibuat.`,
+          deletedCount: expectedCount,
+        });
+      } catch (caught) {
+        if (transactionStarted) await connection.rollback();
+        throw caught;
+      } finally {
+        connection.release();
+      }
+    }
+
     if (action === "delete") {
       const id = Number(body.id);
       if (!Number.isInteger(id) || id <= 0) {
-        return json({ ok: false, error: "Nomor pelanggan tidak valid." }, 400);
+        return json({ ok: false, error: "ID pelanggan tidak valid. Muat ulang data, lalu coba lagi." }, 400);
       }
       const [result] = await pool.execute(
         "DELETE FROM `pelanggan` WHERE `id` = ?",
@@ -693,7 +1188,7 @@ export async function POST(request: NextRequest) {
     if (action === "save") {
       const id = body.id === undefined ? 0 : Number(body.id);
       if (body.id !== undefined && (!Number.isInteger(id) || id <= 0)) {
-        return json({ ok: false, error: "Nomor pelanggan tidak valid." }, 400);
+        return json({ ok: false, error: "ID pelanggan tidak valid. Muat ulang data, lalu coba lagi." }, 400);
       }
 
       const values: Record<string, unknown> = {};
@@ -711,10 +1206,10 @@ export async function POST(request: NextRequest) {
         return json({ ok: false, error: "Nama pelanggan dan nomor telepon wajib diisi." }, 400);
       }
       if (values.NAMA !== undefined && (typeof values.NAMA !== "string" || !namePattern.test(values.NAMA))) {
-        return json({ ok: false, error: "Nama pelanggan harus 2–255 karakter dan hanya berisi nama yang valid." }, 400);
+        return json({ ok: false, error: "Nama pelanggan harus terdiri dari 2–255 karakter. Gunakan huruf, angka, spasi, titik, atau tanda baca yang umum." }, 400);
       }
       if (values.NAMA_AM !== undefined && values.NAMA_AM !== "" && (typeof values.NAMA_AM !== "string" || !namePattern.test(values.NAMA_AM))) {
-        return json({ ok: false, error: "Nama pengelola harus 2–255 karakter dan hanya berisi nama yang valid." }, 400);
+        return json({ ok: false, error: "Nama pengelola harus terdiri dari 2–255 karakter. Gunakan huruf, angka, spasi, titik, atau tanda baca yang umum." }, 400);
       }
       if (values.NOTEL !== undefined) {
         if (typeof values.NOTEL === "string") {
@@ -730,19 +1225,19 @@ export async function POST(request: NextRequest) {
             isUnchangedLegacyPhone = String(existingRows[0]?.NOTEL ?? "") === values.NOTEL;
           }
           if (!isUnchangedLegacyPhone) {
-            return json({ ok: false, error: "Nomor telepon harus diawali 08 atau +62 dengan panjang digit yang valid. Spasi, tanda hubung, dan tanda kurung boleh digunakan." }, 400);
+            return json({ ok: false, error: "Gunakan nomor Indonesia yang diawali 08 atau +62 dengan jumlah digit yang sesuai. Spasi, tanda hubung, dan tanda kurung boleh digunakan." }, 400);
           }
         }
       }
       for (const column of ["KW_IH", "BLN_TGK"]) {
         const value = values[column];
         if (value !== undefined && (!/^\d{1,10}$/.test(String(value)) || Number(value) > 2_147_483_647)) {
-          return json({ ok: false, error: "Kode wilayah dan bulan tagihan harus berupa bilangan bulat yang valid." }, 400);
+          return json({ ok: false, error: "Kode wilayah dan jumlah bulan tunggakan harus berupa bilangan bulat." }, 400);
         }
       }
       for (const column of ["ARPU", "ADDON_PRICE", "TOT_TGK", "TREMS_REV", "TREMS_REV_REF"]) {
         if (values[column] !== undefined && !/^\d{1,16}(?:\.\d{1,2})?$/.test(String(values[column]))) {
-          return json({ ok: false, error: "Nilai tagihan dan pendapatan harus angka positif dengan maksimal 2 angka desimal." }, 400);
+          return json({ ok: false, error: "Isi nilai tagihan dan pendapatan dengan angka, maksimal 2 angka desimal." }, 400);
         }
       }
       if (values.ASSET_STATUS !== undefined && !statuses.has(String(values.ASSET_STATUS))) {
@@ -755,15 +1250,18 @@ export async function POST(request: NextRequest) {
         return json({ ok: false, error: "Kode paket hanya boleh berisi huruf, angka, garis bawah, dan tanda hubung." }, 400);
       }
       if (values.STO !== undefined && values.STO !== "" && !/^[A-Za-z0-9][A-Za-z0-9 .,'()/&_-]{0,254}$/.test(String(values.STO))) {
-        return json({ ok: false, error: "Lokasi layanan berisi karakter yang tidak valid." }, 400);
+        return json({ ok: false, error: "Lokasi layanan hanya boleh berisi huruf, angka, spasi, dan tanda baca yang umum." }, 400);
       }
       if (values.TELDA !== undefined && values.TELDA !== "" && !/^[A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9 .,'()/&-]{0,254}$/.test(String(values.TELDA))) {
-        return json({ ok: false, error: "Wilayah berisi karakter yang tidak valid." }, 400);
+        return json({ ok: false, error: "Nama wilayah hanya boleh berisi huruf, angka, spasi, dan tanda baca yang umum." }, 400);
       }
       for (const [column, limit] of Object.entries(stringLimits)) {
         const value = values[column];
         if (typeof value === "string" && value.length > limit) {
-          return json({ ok: false, error: `Kolom ${column} maksimal ${limit} karakter.` }, 400);
+          return json({
+            ok: false,
+            error: `${customerFieldLabels[column] || "Data"} maksimal ${limit.toLocaleString("id-ID")} karakter.`,
+          }, 400);
         }
       }
 
@@ -799,7 +1297,7 @@ export async function POST(request: NextRequest) {
       }, 201);
     }
 
-    return json({ ok: false, error: "Layanan yang diminta tidak ditemukan." }, 404);
+    return json({ ok: false, error: "Fitur yang diminta belum tersedia." }, 404);
   } catch (caught) {
     if (request.nextUrl.searchParams.get("action") === "import-excel") {
       console.error(
@@ -807,9 +1305,33 @@ export async function POST(request: NextRequest) {
         caught instanceof Error ? caught.name : "UnknownError",
       );
       return json(
-        { ok: false, error: "Layanan impor workbook belum dapat dijangkau." },
+        { ok: false, error: "Layanan impor workbook sedang tidak dapat dihubungi. Silakan coba lagi." },
         503,
       );
+    }
+    if (
+      request.nextUrl.searchParams.get("action") === "activity-cleanup-preview" ||
+      request.nextUrl.searchParams.get("action") === "activity-cleanup-backup" ||
+      request.nextUrl.searchParams.get("action") === "activity-cleanup-delete"
+    ) {
+      console.error(
+        "Activity cleanup request failed.",
+        caught instanceof Error ? caught.name : "UnknownError",
+      );
+      return json({
+        ok: false,
+        error: "Pengelolaan riwayat aktivitas belum dapat diproses. Pastikan koneksi tersedia; data belum dipastikan terhapus.",
+      }, 503);
+    }
+    if (request.nextUrl.searchParams.get("action") === "telegram-access") {
+      console.error(
+        "Telegram access management failed.",
+        caught instanceof Error ? caught.name : "UnknownError",
+      );
+      return json({
+        ok: false,
+        error: "Pengaturan akses Telegram belum dapat diproses. Periksa koneksi database lalu coba lagi.",
+      }, 503);
     }
     return json({ ok: false, error: "Perubahan pelanggan belum berhasil." }, 500);
   }

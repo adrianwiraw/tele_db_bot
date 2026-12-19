@@ -4,7 +4,7 @@ import logging
 import math
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -46,7 +46,7 @@ FIELD_COLUMNS = {parameter: column for parameter, column, _ in EXCEL_FIELDS}
 INTEGER_COLUMNS = {"KW_IH", "BLN_TGK"}
 DECIMAL_COLUMNS = {"ARPU", "ADDON_PRICE", "TOT_TGK", "TREMS_REV", "TREMS_REV_REF"}
 EXCEL_IMPORT_MAX_ROWS = 50_000
-WORKBOOK_PATH = Path(__file__).resolve().parent / "data" / "data dummy_rev1.xlsx"
+WORKBOOK_PATH = Path(__file__).resolve().parent / "data" / "intruksi-dummy.xlsx"
 REFERENCE_TABLES = ("limiter",)
 TARIFF_COLUMNS = ("kondisi", "paket", "paket_loy", "arpu", "arpu_ppn")
 DATABASE_FIELD_TYPES = {"NCLI": "VARCHAR(64)"}
@@ -178,7 +178,7 @@ def _read_tariff_rows(file_path: str | Path) -> list[dict[str, object]]:
             continue
         if condition is None:
             raise ValueError(
-                f"Sheet tarif tidak memiliki judul kondisi sebelum baris {row_number}."
+                f"Sheet Tarif belum memiliki judul kelompok paket sebelum baris {row_number}."
             )
         values = [_cell_value(value) for value in cells[:4]]
         for index in (2, 3):
@@ -201,7 +201,7 @@ def _read_tariff_rows(file_path: str | Path) -> list[dict[str, object]]:
             }
         )
     if not rows:
-        raise ValueError("Sheet tarif tidak berisi data paket.")
+        raise ValueError("Sheet Tarif belum berisi data paket.")
     return rows
 
 
@@ -211,10 +211,10 @@ def _load_workbook_sheets(file_path: str | Path) -> dict[str, object]:
     )
     if len(database_frame.index) > EXCEL_IMPORT_MAX_ROWS:
         raise ValueError(
-            f"Sheet database melebihi batas {EXCEL_IMPORT_MAX_ROWS:,} baris."
+            f"Jumlah baris pada sheet Database melebihi batas {EXCEL_IMPORT_MAX_ROWS:,}. Kurangi jumlah baris lalu coba lagi."
         )
     if database_frame.empty and len(database_frame.columns) == 0:
-        raise ValueError("Sheet database tidak memiliki header kolom.")
+        raise ValueError("Sheet Database belum memiliki judul kolom.")
     database_columns = [str(column).strip() for column in database_frame.columns]
     if (
         not database_columns
@@ -223,28 +223,34 @@ def _load_workbook_sheets(file_path: str | Path) -> dict[str, object]:
         != len(database_columns)
         or "id" in {column.casefold() for column in database_columns}
     ):
-        raise ValueError("Header sheet database kosong atau duplikat.")
+        raise ValueError(
+            "Judul kolom pada sheet Database kosong atau ada yang sama. "
+            "Pastikan setiap kolom memiliki nama yang berbeda."
+        )
     missing_fields = set(FIELD_COLUMNS.values()) - set(database_columns)
     if missing_fields:
         raise ValueError(
-            "Sheet database tidak sesuai; kolom yang digunakan bot tidak ada: "
+            "Sheet Database belum memiliki kolom yang dibutuhkan: "
             + ", ".join(sorted(missing_fields))
             + "."
         )
     if "NCLI" not in database_columns:
-        raise ValueError("Sheet database wajib memiliki kolom NCLI untuk migrasi.")
+        raise ValueError(
+            "Tambahkan kolom NCLI pada sheet Database agar data pelanggan "
+            "dapat dicocokkan saat impor."
+        )
 
     limiter_frame = pd.read_excel(
         file_path, sheet_name="limiter", dtype=object, engine="openpyxl"
     )
     if len(limiter_frame.index) > EXCEL_IMPORT_MAX_ROWS:
         raise ValueError(
-            f"Sheet limiter melebihi batas {EXCEL_IMPORT_MAX_ROWS:,} baris."
+            f"Jumlah baris pada sheet Limiter melebihi batas {EXCEL_IMPORT_MAX_ROWS:,}. Kurangi jumlah baris lalu coba lagi."
         )
     tariff_rows = _read_tariff_rows(file_path)
     if len(tariff_rows) > EXCEL_IMPORT_MAX_ROWS:
         raise ValueError(
-            f"Sheet tarif melebihi batas {EXCEL_IMPORT_MAX_ROWS:,} baris."
+            f"Jumlah baris pada sheet Tarif melebihi batas {EXCEL_IMPORT_MAX_ROWS:,}. Kurangi jumlah baris lalu coba lagi."
         )
 
     sheets = {
@@ -267,6 +273,49 @@ def get_connection():
         password=os.getenv("DB_PASSWORD"),
         database=os.getenv("DB_NAME"),
     )
+
+
+def _ensure_telegram_access_table(
+    cursor,
+    allowed_telegram_user_ids: Iterable[int] = (),
+) -> None:
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS `telegram_user_access` ("
+        "`telegram_user_id` BIGINT NOT NULL PRIMARY KEY, "
+        "`status` ENUM('allowed', 'blocked', 'revoked') NOT NULL DEFAULT 'allowed', "
+        "`source` ENUM('env', 'admin') NOT NULL DEFAULT 'env', "
+        "`created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+        "`updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP "
+        "ON UPDATE CURRENT_TIMESTAMP"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 "
+        "COLLATE=utf8mb4_unicode_ci"
+    )
+    for user_id in allowed_telegram_user_ids:
+        if (
+            isinstance(user_id, bool)
+            or not isinstance(user_id, int)
+            or not 1 <= user_id <= 9_223_372_036_854_775_807
+        ):
+            raise ValueError("Telegram user IDs must be positive BIGINT values.")
+        cursor.execute(
+            "INSERT IGNORE INTO `telegram_user_access` "
+            "(`telegram_user_id`, `status`, `source`) "
+            "VALUES (%s, 'allowed', 'env')",
+            (user_id,),
+        )
+
+
+def is_telegram_user_authorized(user_id: int | None) -> bool:
+    if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
+        return False
+    with _connection_cursor() as (_, cursor):
+        cursor.execute(
+            "SELECT `status` FROM `telegram_user_access` "
+            "WHERE `telegram_user_id` = %s",
+            (user_id,),
+        )
+        row = cursor.fetchone()
+        return bool(row and row[0] == "allowed")
 
 
 def _quote_identifier(identifier: str) -> str:
@@ -299,7 +348,10 @@ def _ensure_reference_table(
     cursor, table_name: str, column_types: Mapping[str, str]
 ) -> None:
     if {"id", "source_key"}.intersection(column_types):
-        raise ValueError(f"Sheet {table_name} memakai nama kolom internal.")
+        raise ValueError(
+            f"Kolom ID dan source_key disediakan sistem. Hapus kedua kolom "
+            f"tersebut dari sheet {table_name.capitalize()}."
+        )
     columns = [
         f"{_quote_identifier(column)} {sql_type} NULL"
         for column, sql_type in column_types.items()
@@ -430,11 +482,12 @@ def _seed_customer_rows(cursor, frame, database_columns: list[str]) -> int:
         ncli = _key_value(row.get("NCLI"))
         if ncli is None:
             raise ValueError(
-                f"Kolom NCLI wajib terisi pada baris database Excel {row_number}."
+                f"Lengkapi NCLI pada baris {row_number} di sheet Database."
             )
         if ncli in seen_ncli:
             raise ValueError(
-                f"NCLI duplikat pada sheet database, baris {row_number}."
+                f"NCLI muncul lebih dari sekali pada baris {row_number} di sheet "
+                "Database. Pastikan setiap pelanggan memiliki NCLI yang berbeda."
             )
         seen_ncli.add(ncli)
         known_values = _record_fields(
@@ -500,6 +553,7 @@ def _table_columns(cursor, table_name: str) -> list[str]:
 
 def _use_existing_database_without_workbook(
     workbook_path: Path,
+    allowed_telegram_user_ids: Iterable[int] = (),
 ) -> dict[str, int]:
     conn = get_connection()
     cursor = None
@@ -558,6 +612,8 @@ def _use_existing_database_without_workbook(
                 + "."
             )
 
+        _ensure_telegram_access_table(cursor, allowed_telegram_user_ids)
+        conn.commit()
         logger.warning(
             "Workbook sumber %s tidak ditemukan; memakai skema database yang "
             "sudah ada tanpa mengimpor data workbook.",
@@ -572,11 +628,16 @@ def _use_existing_database_without_workbook(
 
 def initialize_database(
     workbook_path: str | Path = WORKBOOK_PATH,
+    *,
+    allowed_telegram_user_ids: Iterable[int] = (),
 ) -> dict[str, int]:
     """Migrate customer/reference data and remove obsolete user guide tables."""
     workbook_path = Path(workbook_path)
     if not workbook_path.is_file():
-        return _use_existing_database_without_workbook(workbook_path)
+        return _use_existing_database_without_workbook(
+            workbook_path,
+            allowed_telegram_user_ids,
+        )
     workbook_sheets = _load_workbook_sheets(workbook_path)
     database_frame = workbook_sheets["database"]
     database_columns = workbook_sheets["database_columns"]
@@ -632,7 +693,10 @@ def initialize_database(
         limiter_columns = list(workbook_sheets["limiter"].columns)
         for column in limiter_columns:
             if not re.fullmatch(r"[a-z][a-z0-9_]*", column):
-                raise ValueError(f"Nama kolom limiter tidak valid: {column}.")
+                raise ValueError(
+                    f"Judul kolom {column!r} pada sheet Limiter belum sesuai. "
+                    "Gunakan huruf kecil, angka, dan garis bawah."
+                )
         _ensure_reference_table(
             cursor,
             "limiter",
@@ -666,6 +730,7 @@ def initialize_database(
                 "ALTER TABLE `activity_log` "
                 "ADD COLUMN `command_preview` VARCHAR(500) NULL AFTER `action`"
             )
+        _ensure_telegram_access_table(cursor, allowed_telegram_user_ids)
         conn.commit()
 
         cursor.execute(

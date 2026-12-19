@@ -36,7 +36,9 @@ def _validate_xlsx(data: bytes) -> None:
         or total_size > MAX_UNCOMPRESSED_BYTES
         or not {"[Content_Types].xml", "xl/workbook.xml"}.issubset(names)
     ):
-        raise ValueError("Struktur workbook tidak valid atau melebihi batas ukuran.")
+        raise ValueError(
+            "File Excel tidak valid atau ukuran isi setelah dibuka terlalu besar."
+        )
 
 
 class ImportRequestHandler(BaseHTTPRequestHandler):
@@ -81,7 +83,13 @@ class ImportRequestHandler(BaseHTTPRequestHandler):
 
         data = self.rfile.read(content_length)
         if len(data) != content_length:
-            self._respond(400, {"ok": False, "error": "Unggahan workbook tidak lengkap."})
+            self._respond(
+                400,
+                {
+                    "ok": False,
+                    "error": "Unggahan workbook belum lengkap. Periksa file lalu coba lagi.",
+                },
+            )
             return
 
         try:
@@ -91,7 +99,19 @@ class ImportRequestHandler(BaseHTTPRequestHandler):
                     workbook_path = Path(temporary_directory) / "upload.xlsx"
                     workbook_path.write_bytes(data)
                     result = initialize_database(workbook_path)
-        except (ValueError, KeyError) as exc:
+        except KeyError:
+            self._respond(
+                400,
+                {
+                    "ok": False,
+                    "error": (
+                        "Workbook tidak memiliki sheet atau kolom yang diperlukan. "
+                        "Periksa file lalu coba lagi."
+                    ),
+                },
+            )
+            return
+        except ValueError as exc:
             self._respond(400, {"ok": False, "error": str(exc)})
             return
         except Exception as exc:
@@ -103,7 +123,10 @@ class ImportRequestHandler(BaseHTTPRequestHandler):
                 503,
                 {
                     "ok": False,
-                    "error": "Workbook belum dapat diimpor. Periksa file dan koneksi database.",
+                    "error": (
+                        "Workbook belum dapat diimpor. Periksa format file lalu coba lagi. "
+                        "Jika masalah berlanjut, hubungi pengelola."
+                    ),
                 },
             )
             return

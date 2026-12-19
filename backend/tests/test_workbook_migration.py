@@ -91,6 +91,9 @@ class ExistingDatabaseCursor:
                 ("activity_log",),
             ]
             return
+        if query.startswith("CREATE TABLE IF NOT EXISTS `telegram_user_access`"):
+            self.result = None
+            return
         table_name = query.removeprefix("SHOW COLUMNS FROM `").removesuffix("`")
         required_columns = {
             "pelanggan": {
@@ -134,6 +137,9 @@ class ExistingDatabaseConnection:
 
     def cursor(self):
         return self.recorded_cursor
+
+    def commit(self):
+        pass
 
     def close(self):
         pass

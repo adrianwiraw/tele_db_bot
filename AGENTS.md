@@ -6,10 +6,10 @@ Python, Google Gemini, MySQL, dan Docker.
 
 ## Versi Saat Ini
 
-- **Versi aktif:** `v2.5.5`
-- **Status:** Patch
-- **Tanggal pembaruan:** `2026-12-17`
-- **Ringkasan:** Terima nama environment NGROK_BASIC_AUTH di Vercel untuk autentikasi proxy.
+- **Versi aktif:** `v2.8.0`
+- **Status:** Minor
+- **Tanggal pembaruan:** `2026-12-19`
+- **Ringkasan:** Kelola akses ID Telegram melalui AI Admin tanpa restart bot.
 
 ## Aturan Pembaruan Versi
 
@@ -48,6 +48,217 @@ Gunakan **Conventional Commits** dengan format ringkas berikut:
 ```
 
 ## Riwayat Pembaruan (Changelog)
+
+### `v2.8.0` — 2026-12-19
+
+- `feat(telegram-access):` kelola izin ID Telegram dari Asisten Admin dengan konfirmasi; perubahan database langsung berlaku tanpa restart bot.
+
+### `v2.7.0` — 2026-12-19
+
+- `feat(admin-chat):` hapus riwayat aktivitas berdasarkan tanggal WIB melalui AI setelah pratinjau, unduhan backup Excel, dan konfirmasi eksplisit; pertahankan catatan audit penghapusan.
+
+### `v2.6.2` — 2026-12-19
+
+- `fix(navigation):` tampilkan label Riwayat Aktivitas dan ikon History di navigasi mobile.
+
+### `v2.6.1` — 2026-12-19
+
+- `fix(history):` tambahkan pencarian aktivitas berdasarkan ID Telegram, nama, username, jenis aksi, atau cuplikan serta beri jarak pada pesan error.
+
+### `v2.6.0` — 2026-12-19
+
+- `feat(admin-chat):` cari dan rangkum aktivitas Telegram yang tercatat berdasarkan ID pengguna, tanpa mengklaim status online.
+
+### `v2.5.52` — 2026-12-19
+
+- `fix(ui):` tengahkan ikon kirim secara horizontal dan vertikal serta tampilkan status gangguan saat pemeriksaan kesehatan atau pemuatan layanan admin gagal.
+
+### `v2.5.51` — 2026-12-19
+
+- `fix(telegram):` pahami bahasa alami dan tindak lanjut CARI/HSSP tanpa penolakan berbasis kata yang kaku; pertahankan akses baca-saja.
+
+### `v2.5.50` — 2026-12-19
+
+- `fix(admin-chat):` pahami percakapan alami dan tindak lanjut dengan klarifikasi saat maksud atau target belum jelas, tanpa mengirim hasil database ke Gemini atau melewati konfirmasi CRUD.
+
+### `v2.5.49` — 2026-12-19
+
+- `fix(export):` unduh laporan tunggakan dan selisih HSSP sebagai workbook `.xlsx` serta jelaskan format Excel yang diwajibkan.
+
+### `v2.5.48` — 2026-12-19
+
+- `fix(ui):` ganti ikon panah pada konfirmasi impor dengan ikon workbook dan gunakan ikon Lucide di samping setiap menu navigasi.
+
+### `v2.5.47` — 2026-12-19
+
+- `fix(ui):` gunakan pesan error yang ramah admin, cegah detail error teknis tampil, dan jelaskan kondisi tabel kosong.
+- `fix(history):` terjemahkan aktivitas dan tangani waktu riwayat yang tidak valid tanpa membuat halaman gagal ditampilkan.
+- `fix(ui):` ganti label status statis yang dapat memberi kesan keliru bahwa semua layanan backend selalu tersedia.
+
+### `v2.5.46` — 2026-12-19
+
+- `fix(chat):` kunci posisi panel Asisten Admin pada viewport desktop agar tidak tergulir keluar atau tertutup navbar.
+
+### `v2.5.45` — 2026-12-19
+
+- `fix(chat):` tempatkan panel Asisten Admin di kolom kanan pada desktop dan cegah backdrop mobile menggeser layout.
+
+### `v2.5.44` — 2026-12-19
+
+- `fix(chat):` gunakan ikon pesan putih solid pada tombol pembuka Asisten Admin.
+
+### `v2.5.43` — 2026-12-19
+
+- `fix(chat):` tampilkan Asisten Admin fullscreen dengan latar transparan ber-efek blur di mobile serta cegah halaman belakang ikut bergulir.
+
+### `v2.5.42` — 2026-12-19
+
+- `fix(chat):` jaga panel Asisten Admin tetap terlihat saat halaman bergulir dan sisakan tombol X di panel sebagai satu-satunya kontrol tutup.
+
+### `v2.5.41` — 2026-12-19
+
+- `fix(responsive):` sesuaikan lebar dan perataan footer dengan kontainer utama, termasuk saat panel Asisten Admin terbuka.
+
+### `v2.5.40` — 2026-12-19
+
+- `fix(chat):` tempatkan panel Asisten Admin di kolom kanan kontainer dashboard pada desktop dan susun responsif pada layar kecil tanpa posisi fixed.
+
+### `v2.5.39` — 2026-12-19
+
+- `fix(ui):` jalankan efek kilau tombol terus-menerus tanpa hover serta sejajarkan panel chatbot ke sisi kanan kontainer dashboard.
+
+### `v2.5.38` — 2026-12-19
+
+- `fix(ui):` tambahkan efek kilau cahaya yang menyapu dari kiri ke kanan pada seluruh tombol dan hormati preferensi reduced motion.
+
+### `v2.5.37` — 2026-12-19
+
+- `feat(chat):` ubah Asisten Admin menjadi panel mengambang dengan tombol lingkaran buka/tutup yang responsif.
+
+### `v2.5.36` — 2026-12-19
+
+- `fix(tarif):` sembunyikan kolom Kondisi pada tabel referensi Tarif tanpa mengubah data sumber.
+
+### `v2.5.35` — 2026-12-19
+
+- `fix(performance):` ambil dan tampilkan data pelanggan per halaman untuk mengurangi payload API dan jumlah baris yang dirender.
+
+### `v2.5.34` — 2026-12-19
+
+- `fix(gemini):` beralih ke model alternatif saat model aktif terkena limit kuota atau tidak tersedia pada bot Telegram dan chatbot admin.
+
+### `v2.5.33` — 2026-12-18
+
+- `fix(database):` arahkan path workbook sumber ke `backend/data/intruksi-dummy.xlsx` agar data pelanggan, limiter, dan tarif dapat diimpor saat startup.
+
+### `v2.5.32` — 2026-12-18
+
+- `fix(responsive):` perbesar area sentuh tombol ikon-only menjadi 44 px pada perangkat sentuh tanpa mengubah ukuran ikon.
+
+### `v2.5.31` — 2026-12-18
+
+- `fix(ui):` ganti font Nosifer pada heading dan brand Tele Bot dengan font sans Manrope.
+
+### `v2.5.30` — 2026-12-17
+
+- `fix(ui):` terapkan font Nosifer pada brand “Tele Bot” selain semua heading aplikasi.
+
+### `v2.5.29` — 2026-12-17
+
+- `fix(ui):` gunakan font Nosifer untuk heading `h1`–`h6` tanpa mengubah font teks isi.
+
+### `v2.5.28` — 2026-12-17
+
+- `fix(ui):` naikkan ikon Gemini mobile menjadi 2 px, ikon matahari 1 px, dan besarkan ikon kartu statistik di mobile.
+
+### `v2.5.27` — 2026-12-17
+
+- `fix(ui):` naikkan ikon Gemini pada header chatbot dan halaman login mobile sebesar 1,5 px.
+
+### `v2.5.26` — 2026-12-17
+
+- `fix(chat):` naikkan ikon Gemini pada header Asisten Admin di layar mobile agar tampak terpusat.
+
+### `v2.5.25` — 2026-12-17
+
+- `fix(chat):` perbesar ikon kirim di mobile dan geser satu piksel ke kanan tanpa memperbesar tombol.
+
+### `v2.5.24` — 2026-12-17
+
+- `fix(chat):` perbesar tombol kirim di mobile dan geser sedikit ke kanan agar posisinya lebih seimbang.
+
+### `v2.5.23` — 2026-12-17
+
+- `fix(ui):` redupkan tombol disabled, hilangkan bayangan timbul, dan pertahankan cursor tunggu saat pengiriman pesan.
+
+### `v2.5.22` — 2026-12-17
+
+- `fix(login):` tambahkan animasi melayang lembut pada ilustrasi serta kilau bertahap pada bintang.
+
+### `v2.5.21` — 2026-12-17
+
+- `fix(chat):` pusatkan ikon kirim putih solid di dalam tombol lingkaran pada kedua sumbu.
+
+### `v2.5.20` — 2026-12-17
+
+- `fix(chat):` ganti ikon kirim chatbot admin dengan siluet paper-plane putih solid.
+
+### `v2.5.19` — 2026-12-17
+
+- `fix(login):` hilangkan bayangan dan latar tombol tampil/sembunyikan kata sandi serta gunakan bobot teks normal.
+
+### `v2.5.18` — 2026-12-17
+
+- `fix(ui):` gunakan gaya tombol timbul dengan bayangan dasar dan efek tekan yang halus tanpa ripple berlebihan.
+
+### `v2.5.17` — 2026-12-17
+
+- `fix(login):` tampilkan form dan ilustrasi dashboard 16:9 berdampingan di desktop serta sembunyikan ilustrasi pada mobile.
+
+### `v2.5.16` — 2026-12-17
+
+- `fix(ui):` tambahkan stroke bercahaya saat hover dan ripple saat tombol ditekan, dengan dukungan reduced motion.
+
+### `v2.5.15` — 2026-12-17
+
+- `fix(ui):` tengahkan ikon kirim, tunjukkan cursor pointer pada logo sidebar, dan hilangkan pesan saat tabel kosong.
+
+### `v2.5.14` — 2026-12-17
+
+- `fix(ui):` muat data pelanggan hanya saat halaman Pelanggan dibuka dan tampilkan skeleton tabel saat data asinkron dimuat.
+
+### `v2.5.13` — 2026-12-17
+
+- `fix(ui):` samakan animasi hover, tekan, fokus, dan transisi tombol serta hormati preferensi reduced motion.
+
+### `v2.5.12` — 2026-12-17
+
+- `fix(ui):` gunakan gradient merah pada tombol Keluar dan sediakan tombol silang untuk menutup sidebar mobile.
+
+### `v2.5.11` — 2026-12-17
+
+- `fix(ui):` tambahkan ikon di sisi kiri label tombol aksi dashboard yang sebelumnya belum memilikinya.
+
+### `v2.5.10` — 2026-12-17
+
+- `fix(ui):` pusatkan ikon mode terang/gelap pada lingkaran tombol toggle.
+
+### `v2.5.9` — 2026-12-17
+
+- `fix(ui):` pusatkan ikon kirim chatbot dan ikon Gemini secara vertikal serta horizontal pada lingkaran.
+
+### `v2.5.8` — 2026-12-17
+
+- `fix(security):` batasi percobaan login per akun dan IP dengan counter MySQL persisten.
+- `fix(security):` tambahkan CSP `frame-ancestors 'none'` dan `X-Frame-Options: DENY`.
+
+### `v2.5.7` — 2026-12-17
+
+- `fix(ui):` koreksi perataan optis ikon Gemini, kirim pesan, dan tombol ikon lainnya.
+
+### `v2.5.6` — 2026-12-17
+
+- `fix(login):` kecilkan lingkaran logo Gemini tanpa mengubah ukuran ikon mark.
 
 ### `v2.5.5` — 2026-12-17
 

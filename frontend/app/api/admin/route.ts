@@ -9,6 +9,7 @@ import {
 } from "../../../lib/admin-auth";
 import { editableEnvKeys, listEditableEnv, updateEnvValue } from "../../../lib/env-manager";
 import { resetPool } from "../../../lib/database";
+import { getClientIp, requestLoginRateLimit } from "../../../lib/login-rate-limit";
 
 export const runtime = "nodejs";
 
@@ -17,7 +18,7 @@ function json(payload: unknown, status = 200) {
 }
 
 const vercelEnvironmentGuidance =
-  "Deployment Vercel mengelola environment variable dari Project Settings > Environment Variables. Simpan perubahan di sana lalu redeploy.";
+  "Pengaturan variabel lingkungan untuk Vercel dikelola melalui dashboard Vercel. Buka Project Settings > Environment Variables, simpan perubahan, lalu deploy ulang.";
 
 export async function GET(request: NextRequest) {
   try {
@@ -28,12 +29,12 @@ export async function GET(request: NextRequest) {
     }
     if (!(await isAuthenticated(request))) return json({ ok: false, error: "Akses admin sudah berakhir. Silakan masuk kembali." }, 401);
     if (action === "env") return json({ ok: true, data: await listEditableEnv(true) });
-    return json({ ok: false, error: "Permintaan tidak dikenali." }, 404);
+    return json({ ok: false, error: "Fitur yang diminta belum tersedia." }, 404);
   } catch (caught) {
     console.error("Admin data request failed.", caught instanceof Error ? caught.name : "UnknownError");
     return json({
       ok: false,
-      error: "Pengaturan belum dapat dimuat. Silakan coba kembali.",
+      error: "Pengaturan belum dapat dimuat. Silakan coba lagi beberapa saat.",
     }, 500);
   }
 }
@@ -46,8 +47,37 @@ export async function POST(request: NextRequest) {
   if (action === "login") {
     const username = String(body.username || "").trim();
     const password = String(body.password || "");
+    let retryAfter: number;
+    try {
+      retryAfter = await requestLoginRateLimit("reserve", username, getClientIp(request));
+    } catch (caught) {
+      console.error(
+        "Admin login rate limiter failed.",
+        caught instanceof Error ? caught.name : "UnknownError",
+      );
+      return json({
+        ok: false,
+        error: "Proses masuk sementara belum tersedia. Silakan coba beberapa saat lagi.",
+      }, 503);
+    }
+    if (retryAfter > 0) {
+      const response = json(
+        { ok: false, error: "Terlalu banyak percobaan masuk. Silakan tunggu sebentar, lalu coba lagi." },
+        429,
+      );
+      response.headers.set("Retry-After", String(retryAfter));
+      return response;
+    }
     if (!verifyAdminPassword(username, password)) {
       return json({ ok: false, error: "Nama pengguna atau kata sandi tidak sesuai." }, 401);
+    }
+    try {
+      await requestLoginRateLimit("clear", username, getClientIp(request));
+    } catch (caught) {
+      console.error(
+        "Admin login rate-limit reset failed.",
+        caught instanceof Error ? caught.name : "UnknownError",
+      );
     }
     const response = json({ ok: true, message: "Masuk sebagai admin berhasil." });
     response.cookies.set(COOKIE_NAME, await createSession(username), {
@@ -88,19 +118,19 @@ export async function POST(request: NextRequest) {
       || key.startsWith("DB_");
     return json({
       ok: true,
-      message: `Pengaturan ${key} berhasil diperbarui.`,
+      message: `Pengaturan ${key} berhasil disimpan.`,
       restartNote: needsRestart
         ? "Mulai ulang layanan terkait agar pengaturan baru aktif."
         : undefined,
     });
   }
 
-  return json({ ok: false, error: "Permintaan tidak dikenali." }, 404);
+  return json({ ok: false, error: "Fitur yang diminta belum tersedia." }, 404);
   } catch (caught) {
     console.error("Admin API request failed.", caught instanceof Error ? caught.name : "UnknownError");
     return json({
       ok: false,
-      error: "Permintaan belum dapat diproses. Silakan coba kembali beberapa saat lagi.",
+      error: "Permintaan belum dapat diproses. Silakan coba lagi beberapa saat.",
     }, 500);
   }
 }

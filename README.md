@@ -10,6 +10,9 @@ dengan tool yang dibatasi sesuai akses admin.
 - **Chatbot Telegram:** CARI pelanggan berdasarkan nama, nomor telepon, atau ND;
   HSSP berdasarkan nomor ND atau telepon dengan perbandingan tarif
   sebelum/sesudah PPN dan catatan asumsi 2P/3P.
+  Pengguna dapat meminta bantuan dengan bahasa sehari-hari, bertanya tentang
+  field tertentu, dan menindaklanjuti hasil pencarian tanpa format perintah
+  khusus; bot akan meminta klarifikasi bila diperlukan.
   Bot hanya membaca data dan menolak permintaan tambah, ubah, hapus, impor,
   ekspor, atau lampiran file.
 - **Chatbot admin:** memahami permintaan bahasa alami untuk mencari pelanggan,
@@ -18,17 +21,30 @@ dengan tool yang dibatasi sesuai akses admin.
   mengonfirmasi tindakan di chat. Pengaturan aplikasi, kredensial, dan perubahan
   tabel Limiter/Tarif tidak tersedia sebagai tool. Chatbot juga dapat menjelaskan
   fitur aplikasi dan arti data Limiter, serta menangani beberapa pencarian
-  baca-saja dalam satu pesan.
+  baca-saja dalam satu pesan. Admin dapat mengobrol dengan bahasa sehari-hari,
+  menyampaikan beberapa kebutuhan sekaligus, dan merujuk ke percakapan
+  sebelumnya; chatbot meminta klarifikasi jika target atau maksudnya ambigu.
+  Asisten juga dapat melihat daftar akses bot Telegram dan menyiapkan usulan
+  untuk mengizinkan, memblokir, atau mencabut akses ID Telegram dengan
+  konfirmasi Admin.
 - **Dashboard admin:** CRUD pelanggan tervalidasi, pencarian seluruh kolom
-  workbook, detail pelanggan, referensi `limiter`/`tarif`, riwayat aktivitas,
+  workbook, detail pelanggan, referensi `limiter`/`tarif`, riwayat aktivitas
+  yang dapat dicari berdasarkan ID Telegram, nama, username, aktivitas, atau
+  cuplikan,
   halaman fitur pencarian dan laporan, serta impor workbook terbaru.
 - **Migrasi workbook:** Sheet `database` dimigrasikan ke `pelanggan` dengan
   seluruh 158 kolom dan dicocokkan berdasarkan `NCLI`. Sheet `limiter` dan
   `tarif` menjadi tabel referensi. Sheet `user biasa` dan `user admin` hanya
   menjadi panduan fitur, tidak disimpan dalam MySQL. Saat startup, tabel lama
   `user_biasa` dan `user_admin` dihapus.
-- **Kontrol akses:** Bot Telegram membatasi pengguna berdasarkan
-  `ALLOWED_USER_IDS`. Dashboard dan API admin dilindungi sesi HTTP-only.
+- **Kontrol akses:** Bot Telegram memeriksa izin ID dari MySQL pada setiap
+  pesan sehingga penambahan, pemblokiran, dan pencabutan akses melalui Asisten
+  Admin berlaku tanpa restart. `ALLOWED_USER_IDS` menjadi daftar awal yang
+  dimasukkan ke database; status database selanjutnya menjadi sumber izin
+  aktif. Dashboard dan API admin dilindungi sesi HTTP-only.
+  Login admin dibatasi lima percobaan per akun dan 20 per alamat IP dalam
+  15 menit menggunakan penyimpanan MySQL. Header CSP `frame-ancestors 'none'`
+  dan `X-Frame-Options: DENY` mencegah dashboard ditampilkan di dalam frame.
 - **Docker Compose:** Menjalankan bot, frontend Next.js, dan MySQL dengan
   penyimpanan persisten.
 
@@ -51,14 +67,34 @@ Chatbot admin dashboard memakai Gemini function calling dengan allowlist tool.
 API memvalidasi sesi admin, mengeksekusi pembacaan data secara lokal, dan tidak
 mengirim hasil database kembali ke Gemini. Operasi tambah, ubah, dan hapus
 pelanggan selalu menampilkan ringkasan serta tombol konfirmasi sebelum memakai
-API CRUD tervalidasi.
+API CRUD tervalidasi. Chatbot dapat diajak berdiskusi dengan bahasa alami,
+memahami tindak lanjut yang merujuk ke percakapan sebelumnya, dan menjalankan
+beberapa permintaan baca-saja yang jelas dalam satu pesan. Jika target atau
+perubahan belum jelas, chatbot akan bertanya sebelum menyiapkan usulan. Untuk
+menindaklanjuti rincian hasil pencarian sebelumnya, Admin mungkin perlu
+mengirim ulang identitas atau kriteria karena hasil database tidak dikirim
+kembali ke Gemini.
 
-Chatbot admin dapat menjawab pertanyaan tentang penggunaan dashboard. Data
+Chatbot admin juga dapat mencari aktivitas yang tercatat untuk satu ID
+Telegram, termasuk waktu, aksi, hasil, dan pratinjau pesan yang disamarkan.
+Informasi ini menunjukkan riwayat audit, bukan status online atau aktivitas
+langsung. Chatbot dapat menjawab pertanyaan tentang penggunaan dashboard. Data
 Limiter bersifat read-only, ditautkan ke pelanggan melalui NCLI, dan memuat
 kelompok pemakaian, koneksi perangkat, jumlah perangkat, penggunaan RADIUS
 dalam TB, serta kelompok ekosistem. Saat mencari data, chatbot memprioritaskan
 kata kunci pada pesan terbaru dan tidak memakai nama/ID dari pencarian lama,
 kecuali Admin secara jelas merujuk ke percakapan sebelumnya.
+Untuk mengelola izin bot, minta Asisten Admin melihat daftar akses atau
+mengizinkan, memblokir, maupun mencabut akses suatu ID Telegram. Perubahan
+berlaku setelah Admin menekan **Konfirmasi** dan dipakai bot pada pesan
+berikutnya tanpa restart. Pencabutan disimpan sebagai penanda agar ID yang
+dahulu berasal dari `ALLOWED_USER_IDS` tidak diizinkan kembali saat bot dimulai
+ulang.
+Admin juga dapat meminta penghapusan riwayat aktivitas berdasarkan tanggal WIB.
+AI menampilkan jumlah yang akan dihapus; backup Excel harus diunduh dan
+penghapusan dikonfirmasi secara eksplisit. Catatan aksi penghapusan tetap
+disimpan untuk audit. Fitur ini hanya berlaku untuk Riwayat Aktivitas, bukan
+data pelanggan, Limiter, atau Tarif.
 
 Contoh permintaan bahasa alami:
 
@@ -68,6 +104,10 @@ Bandingkan HSSP untuk nomor 295470000
 Tampilkan pemakaian limiter pelanggan dengan NCLI 12345
 Cari paket tarif 2P
 Tampilkan riwayat aktivitas terbaru
+Apa saja aktivitas yang tercatat untuk ID Telegram 123456789?
+Tampilkan daftar akses bot Telegram
+Blokir akses bot untuk ID Telegram 123456789
+Hapus riwayat aktivitas tanggal 2026-12-01
 Unduh laporan tunggakan
 Ubah status layanan pelanggan Budi menjadi Suspended
 ```

@@ -5,6 +5,8 @@ export async function proxy(request: NextRequest) {
   const { pathname, searchParams } = request.nextUrl;
   const action = searchParams.get("action");
 
+  if (pathname === "/api/login-limit") return NextResponse.next();
+
   if (
     pathname === "/api/admin" &&
     (action === "login" || action === "logout")

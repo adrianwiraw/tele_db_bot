@@ -1,14 +1,65 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { Plus, Search, Upload } from "lucide-react";
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Eye,
+  FileSpreadsheet,
+  Gauge,
+  History,
+  LogOut,
+  MessageSquare,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  SlidersHorizontal,
+  Tags,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { toast } from "sonner";
+import {
+  clearFriendlyValidationMessage,
+  setFriendlyValidationMessage,
+  userVisibleError,
+  userVisibleErrorFromPayload,
+  userVisibleErrorMessage,
+} from "../lib/user-messages";
 
 type Customer = Record<string, string | number | null>;
+type PendingChatAction =
+  | { kind: "create"; fields: Record<string, string>; summary: string }
+  | { kind: "update"; id: number; fields: Record<string, string>; summary: string }
+  | { kind: "delete"; id: number; summary: string }
+  | {
+      kind: "activityCleanup";
+      fromDate: string;
+      toDate: string;
+      expectedCount: number;
+      backupHash: string | null;
+      backupDownloaded: boolean;
+      summary: string;
+    }
+  | {
+      kind: "telegramAccess";
+      telegramUserId: string;
+      status: "allowed" | "blocked" | "revoked";
+      summary: string;
+    };
 type ChatMessage = {
   role: "assistant" | "user";
   text: string;
+  pendingAction?: PendingChatAction;
+  excludeFromGemini?: boolean;
 };
 type Activity = {
   id: number;
@@ -22,6 +73,7 @@ type Activity = {
   outcome: "started" | "success" | "failed" | "denied";
 };
 type DashboardCacheSection = "customers" | "limiter" | "tarif" | "history";
+type AdminHealthStatus = "checking" | "active" | "degraded";
 type DashboardCacheEntry = {
   savedAt: number;
   query: string;
@@ -30,9 +82,63 @@ type DashboardCacheEntry = {
 type AdminSearchResult = Record<string, unknown>;
 export type PageId = "customers" | "limiter" | "tarif" | "admin_tools" | "history";
 type ReferencePage = Exclude<PageId, "customers" | "admin_tools" | "history">;
+const activityDateFormatter = new Intl.DateTimeFormat("id-ID", {
+  dateStyle: "medium",
+  timeStyle: "medium",
+  timeZone: "Asia/Jakarta",
+});
+const activityActionLabels: Record<string, string> = {
+  message: "Pesan Telegram",
+  start: "Mulai bot",
+  reset: "Reset percakapan",
+  import_excel: "Impor workbook",
+  web_create: "Tambah pelanggan dari dashboard",
+  web_update: "Ubah data pelanggan dari dashboard",
+  web_delete: "Hapus pelanggan dari dashboard",
+  web_delete_activity_range: "Hapus riwayat aktivitas berdasarkan tanggal",
+  web_telegram_access_update: "Ubah akses bot Telegram",
+  cari_data: "Cari data pelanggan",
+  tambah_data: "Tambah data pelanggan",
+  update_data: "Ubah data pelanggan",
+  hapus_data: "Hapus data pelanggan",
+  export_ke_excel: "Ekspor data ke Excel",
+};
+const activityOutcomeLabels: Record<Activity["outcome"], string> = {
+  started: "Sedang diproses",
+  success: "Berhasil",
+  failed: "Gagal",
+  denied: "Ditolak",
+};
 
 const dashboardCacheTtlMs = 60_000;
 const dashboardCacheMaxChars = 2_500_000;
+const defaultCustomerPageSize = 50;
+const chatCustomerFieldLabels: Record<string, string> = {
+  nama: "Nama",
+  notel: "Nomor telepon",
+  nd_reference: "ND",
+  kw_ih: "Kode wilayah",
+  asset_status: "Status layanan",
+  periode_ps: "Periode PS",
+  sto: "STO",
+  telda: "Wilayah",
+  citem: "Paket",
+  is_indihome: "Jenis layanan",
+  arpu: "ARPU",
+  addon: "ADDON",
+  addon_price: "Harga ADDON",
+  alamat: "Alamat",
+  bln_tgk: "Bulan tunggakan",
+  cek_bayar: "Status pembayaran",
+  cek_hssp_copy: "Status HSSP",
+  loy_program: "Program loyalitas",
+  nama_am: "Pengelola",
+  tot_tgk: "Total tunggakan",
+  trems_rev: "Pendapatan",
+  trems_rev_ref: "Referensi pendapatan",
+  unit_copy: "Unit",
+};
+const chatCustomerFieldKeys = new Set(Object.keys(chatCustomerFieldLabels));
 
 function isDashboardCacheEntry(value: unknown): value is DashboardCacheEntry {
   return typeof value === "object" && value !== null &&
@@ -84,35 +190,40 @@ function writeDashboardCache(key: string, query: string, payload: unknown) {
   }
 }
 
-const pageInfo: Record<PageId, { title: string; description: string }> = {
+const pageInfo: Record<PageId, { title: string; description: string; heroTitle: string }> = {
   customers: {
     title: "Data Pelanggan",
     description: "Kelola dan telusuri semua kolom data pelanggan",
+    heroTitle: "Kelola Pelanggan",
   },
   limiter: {
     title: "Data Limiter",
     description: "Lihat data pemakaian dan status limiter",
+    heroTitle: "Pantau Pemakaian, Jaga Layanan Tetap Prima",
   },
   tarif: {
     title: "Daftar Tarif",
     description: "Lihat referensi paket dan tarif layanan",
+    heroTitle: "Temukan Tarif yang Tepat untuk Setiap Layanan",
   },
   admin_tools: {
     title: "Fitur Admin",
     description: "Pencarian pelanggan, perbandingan tarif, dan laporan",
+    heroTitle: "Cari, Bandingkan, dan Ambil Tindakan",
   },
   history: {
-    title: "Riwayat Pelanggan",
+    title: "Riwayat Aktivitas",
     description: "Aktivitas dan perintah terbaru dari Telegram",
+    heroTitle: "Telusuri Jejak Aktivitas Terbaru",
   },
 };
 
-const pageTabs: Array<{ id: PageId; label: string; icon: string }> = [
-  { id: "customers", label: "Pelanggan", icon: "◎" },
-  { id: "limiter", label: "Limiter", icon: "⌁" },
-  { id: "tarif", label: "Tarif", icon: "Rp" },
-  { id: "admin_tools", label: "Fitur Admin", icon: "✦" },
-  { id: "history", label: "Riwayat", icon: "◷" },
+const pageTabs: Array<{ id: PageId; label: string; mobileLabel?: string; icon: LucideIcon }> = [
+  { id: "customers", label: "Pelanggan", icon: Users },
+  { id: "limiter", label: "Limiter", icon: Gauge },
+  { id: "tarif", label: "Tarif", icon: Tags },
+  { id: "admin_tools", label: "Fitur Admin", icon: SlidersHorizontal },
+  { id: "history", label: "Riwayat", mobileLabel: "Riwayat Aktivitas", icon: History },
 ];
 
 const pageSlugs: Record<PageId, string> = {
@@ -134,6 +245,10 @@ function pageFromPathname(pathname: string): PageId {
 
 const chatSuggestions = [
   { label: "Cari pelanggan", prompt: "CARI Budi" },
+  { label: "Data limiter", prompt: "Tampilkan data limiter" },
+  { label: "Daftar tarif", prompt: "Tampilkan daftar tarif" },
+  { label: "Riwayat aktivitas", prompt: "Tampilkan riwayat aktivitas" },
+  { label: "Akses bot Telegram", prompt: "Tampilkan daftar akses bot Telegram" },
   { label: "Periksa tarif HSSP", prompt: "HSSP 295470000" },
   { label: "Laporan tunggakan", prompt: "Unduh laporan tunggakan" },
   { label: "Laporan selisih HSSP", prompt: "Unduh laporan selisih HSSP" },
@@ -153,6 +268,109 @@ const formatMoney = (value: unknown) => {
     ? `Rp ${new Intl.NumberFormat("id-ID").format(amount)}`
     : "—";
 };
+const formatActivityDate = (value: string) => {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? "Waktu tidak tersedia"
+    : activityDateFormatter.format(date);
+};
+
+function formatChatCustomerResults(results: AdminSearchResult[], hsspRequest: boolean) {
+  if (results.length === 0) return "Saya belum menemukan pelanggan yang cocok. Coba nama, nomor telepon, atau ND lain.";
+  const summaries = results.slice(0, 5).map((result, index) => {
+    const comparison = result.tariff_comparison && typeof result.tariff_comparison === "object"
+      ? result.tariff_comparison as Record<string, unknown>
+      : null;
+    const details = [
+      `- Nomor telepon: ${displayValue(result.NOTEL)} · ND: ${displayValue(result.ND_REFERENCE)}`,
+      `- STO: ${displayValue(result.STO)} · Alamat: ${displayValue(result.ALAMAT)}`,
+      `- Status layanan: ${displayValue(result.ASSET_STATUS)} · Bulan PS: ${displayValue(result.PERIODE_PS)}`,
+      `- Paket: ${displayValue(result.CITEM)} · Jenis layanan: ${displayValue(result.IS_INDIHOME)}`,
+      `- Tarif: ${formatMoney(result.ARPU)} (${formatMoney(result.TREMS_REV)} + ${formatMoney(result.TREMS_REV_REF)})`,
+      `- Tarif dengan PPN: ${formatMoney(result.ARPU_PPN)}`,
+      `- Pembayaran: ${displayValue(result.CEK_BAYAR)} · Tunggakan: ${displayValue(result.BLN_TGK)} bulan, ${formatMoney(result.TOT_TGK)}`,
+      `- Unit: ${displayValue(result["UNIT (copy)"])} · Wilayah: ${displayValue(result.TELDA)} · Pengelola: ${displayValue(result.NAMA_AM)}`,
+      `- Limiter: ${displayValue(result.usage_group)} · ${displayValue(result.conn_device_group)} · ${displayValue(result.bcp_jumlah_device)} perangkat · ${displayValue(result.radius_usage_tb)} TB · ${displayValue(result.ekosistem_group)}`,
+    ];
+    if (hsspRequest && comparison) {
+      details.push(
+        `- Selisih HSSP: ${formatMoney(comparison.difference)} (dengan PPN ${formatMoney(comparison.differenceWithTax)})`,
+        `- Rekomendasi paket: ${displayValue(comparison.recommendedPackage)}`,
+      );
+      if (comparison.note) details.push(`- Catatan: ${String(comparison.note)}`);
+    } else if (hsspRequest) {
+      details.push("- Perbandingan tarif belum tersedia untuk data ini.");
+    }
+    return `${index + 1}. ${displayValue(result.NAMA)}\n${details.join("\n")}`;
+  });
+  const resultCount = results.length > summaries.length
+    ? `\n\nMenampilkan ${summaries.length} dari ${results.length} hasil.`
+    : "";
+  return `${summaries.length === 1
+    ? "Berikut data yang saya temukan:"
+    : `Saya menemukan ${results.length} data yang cocok:`}\n\n${summaries.join("\n\n")}${resultCount}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function readChatString(value: unknown, label: string) {
+  if (typeof value !== "string" || !value.trim() || value.trim().length > 255) {
+    throw userVisibleError(
+      `Permintaan belum mencantumkan ${label} dengan jelas. Silakan coba lagi.`,
+      "Permintaan belum cukup jelas. Silakan coba lagi.",
+    );
+  }
+  return value.trim();
+}
+
+function isValidChatDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return year >= 1000
+    && date.getUTCFullYear() === year
+    && date.getUTCMonth() === month - 1
+    && date.getUTCDate() === day;
+}
+
+function readChatCustomerFields(value: unknown) {
+  if (!isRecord(value)) return {};
+  const fields: Record<string, string> = {};
+  for (const [key, fieldValue] of Object.entries(value)) {
+    if (!chatCustomerFieldKeys.has(key)) continue;
+    if (typeof fieldValue !== "string" && typeof fieldValue !== "number") continue;
+    const text = String(fieldValue).trim();
+    if (text) fields[key] = text;
+  }
+  return fields;
+}
+
+function formatChatCustomerFields(fields: Record<string, string>) {
+  return Object.entries(fields)
+    .map(([key, value]) => `- ${chatCustomerFieldLabels[key] || key}: ${value}`)
+    .join("\n");
+}
+
+function TableSkeletonRows({ labels, rowCount = 5 }: { labels: string[]; rowCount?: number }) {
+  return Array.from({ length: rowCount }, (_, rowIndex) => (
+    <tr className="skeletonRow" key={`skeleton-${rowIndex}`} aria-hidden="true">
+      {labels.map((label, columnIndex) => (
+        <td key={`${columnIndex}-${label}`} data-label={label}>
+          <span
+            className="skeletonBar"
+            style={{ width: `${55 + ((rowIndex + columnIndex) % 4) * 10}%` }}
+          />
+          <span
+            className="skeletonBar skeletonBarShort"
+            style={{ width: `${35 + ((rowIndex * 2 + columnIndex) % 4) * 8}%` }}
+          />
+        </td>
+      ))}
+    </tr>
+  ));
+}
 
 export default function Dashboard({
   initialAdminUsername,
@@ -167,6 +385,9 @@ export default function Dashboard({
   const activePageRef = useRef(initialPage);
   const [rows, setRows] = useState<Customer[]>([]);
   const [customerColumns, setCustomerColumns] = useState<string[]>([]);
+  const [customerTotal, setCustomerTotal] = useState(0);
+  const [customerPage, setCustomerPage] = useState(1);
+  const [customerPageSize, setCustomerPageSize] = useState(defaultCustomerPageSize);
   const [activities, setActivities] = useState<Activity[]>([]);
   const [referenceRows, setReferenceRows] = useState<Customer[]>([]);
   const [referenceColumns, setReferenceColumns] = useState<string[]>([]);
@@ -178,6 +399,8 @@ export default function Dashboard({
   const [referenceError, setReferenceError] = useState("");
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
+  const [historySearch, setHistorySearch] = useState("");
+  const [historySearchApplied, setHistorySearchApplied] = useState("");
   const [adminSearch, setAdminSearch] = useState("");
   const [adminSearchType, setAdminSearchType] = useState<"cari" | "hssp">("cari");
   const [adminSearchRows, setAdminSearchRows] = useState<AdminSearchResult[]>([]);
@@ -189,24 +412,29 @@ export default function Dashboard({
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [adminHealthStatus, setAdminHealthStatus] = useState<AdminHealthStatus>("checking");
+  const [chatServiceError, setChatServiceError] = useState(false);
   const [detailCustomer, setDetailCustomer] = useState<Customer | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | number | null>(null);
   const [editing, setEditing] = useState<Customer | null>(null);
   const [chat, setChat] = useState<ChatMessage[]>([
     {
       role: "assistant",
-        text: "Selamat datang, Admin!\n\nSaya siap membantu:\n1. Mencari data pelanggan (CARI) berdasarkan nama, nomor telepon, atau ND.\n2. Memeriksa tarif HSSP.\n3. Mengunduh laporan tunggakan atau selisih HSSP.\n\nContoh permintaan:\n- CARI Budi\n- HSSP 295470000\n- Unduh laporan tunggakan",
+      text: "Selamat datang, Admin! Silakan sampaikan kebutuhan dengan bahasa sehari-hari. Saya dapat mencari data, menjelaskan hasil, menyiapkan laporan, dan mengelola pelanggan. Setiap tambah, ubah, atau hapus akan meminta konfirmasi Anda sebelum dijalankan.",
     },
   ]);
   const [chatInput, setChatInput] = useState("");
   const adminUsername = initialAdminUsername;
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [chatOpen, setChatOpen] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
   const chatOutputRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLInputElement>(null);
+  const chatLauncherRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const workbookInputRef = useRef<HTMLInputElement>(null);
+  const customerRequestId = useRef(0);
   const referenceRequestId = useRef(0);
 
   useEffect(() => {
@@ -214,6 +442,33 @@ export default function Dashboard({
     const initialTheme = savedTheme === "dark" ? "dark" : "light";
     setTheme(initialTheme);
     document.documentElement.dataset.theme = initialTheme;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    async function checkAdminHealth() {
+      try {
+        const response = await fetch("/api/data?action=health", { cache: "no-store" });
+        const payload: unknown = await response.json();
+        const healthy = response.ok
+          && isRecord(payload)
+          && payload.ok === true
+          && payload.database === "connected";
+        if (active) setAdminHealthStatus(healthy ? "active" : "degraded");
+      } catch {
+        if (active) setAdminHealthStatus("degraded");
+      }
+    }
+
+    void checkAdminHealth();
+    const interval = window.setInterval(() => {
+      void checkAdminHealth();
+    }, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
   }, []);
 
   useEffect(() => {
@@ -252,25 +507,53 @@ export default function Dashboard({
 
   async function api(
     action: string,
-    options?: RequestInit & { search?: string; table?: ReferencePage; page?: number },
+    options?: RequestInit & {
+      search?: string;
+      table?: ReferencePage;
+      page?: number;
+      limit?: number;
+      id?: number;
+      telegramUserId?: string;
+      type?: "cari" | "hssp";
+    },
   ) {
-    const { search: searchValue, table, page, ...requestOptions } = options || {};
+    const {
+      search: searchValue,
+      table,
+      page,
+      limit,
+      id,
+      telegramUserId,
+      type,
+      ...requestOptions
+    } = options || {};
     const url = new URL("/api/data", window.location.origin);
     url.searchParams.set("action", action);
     if (searchValue) url.searchParams.set("search", searchValue);
     if (table) url.searchParams.set("table", table);
     if (page !== undefined) url.searchParams.set("page", String(page));
+    if (limit !== undefined) url.searchParams.set("limit", String(limit));
+    if (id !== undefined) url.searchParams.set("id", String(id));
+    if (telegramUserId !== undefined) {
+      url.searchParams.set("telegram_user_id", telegramUserId);
+    }
+    if (type !== undefined) url.searchParams.set("type", type);
     const response = await fetch(url, {
       ...requestOptions,
       headers: { "Content-Type": "application/json", Accept: "application/json" },
     });
     const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error || "Permintaan gagal.");
+    if (!response.ok) {
+      throw userVisibleErrorFromPayload(
+        payload,
+        "Permintaan belum dapat diproses. Silakan coba lagi.",
+      );
+    }
     return payload;
   }
 
   const dashboardCacheKey = (section: DashboardCacheSection) =>
-    `telebot-dashboard-cache:v1:${encodeURIComponent(adminUsername)}:${section}`;
+    `telebot-dashboard-cache:v2:${encodeURIComponent(adminUsername)}:${section}`;
 
   function invalidateDashboardCache(...sections: DashboardCacheSection[]) {
     for (const section of sections) {
@@ -299,51 +582,60 @@ export default function Dashboard({
     return result;
   }
 
-  async function loadData(value = search) {
+  async function loadData(value = search, requestedPage = customerPage) {
     const query = value.trim();
+    const page = Math.max(Math.trunc(requestedPage), 1);
+    const requestId = ++customerRequestId.current;
     setError("");
-    if (!query) {
-      const cached = readDashboardCache<{ data?: Customer[]; columns?: string[] }>(
-        dashboardCacheKey("customers"),
-        "",
-      );
-      if (cached !== null) {
-        setRows(cached.data || []);
-        setCustomerColumns(cached.columns || []);
-        setLoading(false);
-        return;
-      }
-    }
-
     setLoading(true);
     try {
-      const result = query
-        ? await api("data", { search: query })
-        : await cachedApi("customers", "", () => api("data"));
+      const cacheQuery = JSON.stringify({ search: query, page, limit: customerPageSize });
+      const result = await cachedApi<{
+        data?: Customer[];
+        columns?: string[];
+        total?: number;
+        page?: number;
+        pageSize?: number;
+      }>(
+        "customers",
+        cacheQuery,
+        () => api("data", { search: query, page, limit: customerPageSize }),
+      );
+      if (requestId !== customerRequestId.current) return;
       setRows(result.data || []);
       setCustomerColumns(result.columns || []);
+      setCustomerTotal(Number(result.total || 0));
+      setCustomerPage(Number(result.page || page));
+      setCustomerPageSize(Number(result.pageSize || defaultCustomerPageSize));
     } catch (caught) {
-      const message = caught instanceof Error ? caught.message : "Data pelanggan belum dapat dimuat.";
+      if (requestId !== customerRequestId.current) return;
+      const message = userVisibleErrorMessage(
+        caught,
+        "Data pelanggan belum dapat dimuat. Silakan coba lagi.",
+      );
       setError(message);
       notify(message, "error");
     } finally {
-      setLoading(false);
+      if (requestId === customerRequestId.current) setLoading(false);
     }
   }
 
-  async function loadHistory(forceRefresh = false) {
+  async function loadHistory(forceRefresh = false, searchValue = historySearchApplied) {
     setHistoryLoading(true);
     setHistoryError("");
     try {
       const result = await cachedApi(
         "history",
-        "latest-100",
-        () => api("logs"),
+        JSON.stringify({ limit: 100, search: searchValue }),
+        () => api("logs", { limit: 100, search: searchValue }),
         forceRefresh,
       );
       setActivities(result.data || []);
     } catch (caught) {
-      const message = caught instanceof Error ? caught.message : "Riwayat aktivitas belum dapat dimuat.";
+      const message = userVisibleErrorMessage(
+        caught,
+        "Riwayat aktivitas belum dapat dimuat. Silakan coba lagi.",
+      );
       setHistoryError(message);
       notify(message, "error");
     } finally {
@@ -376,9 +668,10 @@ export default function Dashboard({
       setReferencePageSize(Number(result.pageSize || 50));
     } catch (caught) {
       if (requestId !== referenceRequestId.current) return;
-      const message = caught instanceof Error
-        ? caught.message
-        : "Data referensi belum dapat dimuat.";
+      const message = userVisibleErrorMessage(
+        caught,
+        "Data referensi belum dapat dimuat. Silakan coba lagi.",
+      );
       setReferenceError(message);
       notify(message, "error");
     } finally {
@@ -399,12 +692,18 @@ export default function Dashboard({
       url.searchParams.set("search", query);
       const response = await fetch(url, { headers: { Accept: "application/json" } });
       const payload = await response.json();
-      if (!response.ok) throw new Error(payload.error || "Pencarian admin belum berhasil.");
+      if (!response.ok) {
+        throw userVisibleErrorFromPayload(
+          payload,
+          "Pencarian belum berhasil. Silakan coba lagi.",
+        );
+      }
       setAdminSearchRows(payload.data || []);
     } catch (caught) {
-      const message = caught instanceof Error
-        ? caught.message
-        : "Pencarian admin belum berhasil.";
+      const message = userVisibleErrorMessage(
+        caught,
+        "Pencarian belum berhasil. Silakan coba lagi.",
+      );
       setAdminSearchError(message);
       setAdminSearchRows([]);
       notify(message, "error");
@@ -423,13 +722,17 @@ export default function Dashboard({
       const response = await fetch(url);
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
-        throw new Error(payload.error || "Unduhan laporan belum berhasil.");
+        throw userVisibleErrorFromPayload(
+          payload,
+          "Laporan belum berhasil diunduh. Silakan coba lagi.",
+        );
       }
       const blob = await response.blob();
       const objectUrl = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = objectUrl;
-      anchor.download = report === "tunggakan" ? "data-tunggakan.csv" : "data-hssp-selisih.csv";
+      anchor.download =
+        report === "tunggakan" ? "data-tunggakan.xlsx" : "data-hssp-selisih.xlsx";
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
@@ -437,9 +740,10 @@ export default function Dashboard({
       notify("Laporan berhasil diunduh.", "success");
       return true;
     } catch (caught) {
-      const message = caught instanceof Error
-        ? caught.message
-        : "Unduhan laporan belum berhasil.";
+      const message = userVisibleErrorMessage(
+        caught,
+        "Laporan belum berhasil diunduh. Silakan coba lagi.",
+      );
       notify(message, "error");
       return false;
     } finally {
@@ -467,25 +771,63 @@ export default function Dashboard({
   }, [chat, chatBusy]);
 
   useEffect(() => {
-    if (!search.trim()) {
-      const cached = readDashboardCache<{ data?: Customer[]; columns?: string[] }>(
-        dashboardCacheKey("customers"),
-        "",
-      );
-      if (cached !== null) {
-        setRows(cached.data || []);
-        setCustomerColumns(cached.columns || []);
-        setError("");
-        setLoading(false);
-        return;
+    if (!chatOpen) return;
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setChatOpen(false);
+        window.setTimeout(() => chatLauncherRef.current?.focus(), 0);
       }
     }
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [chatOpen]);
 
-    const timer = window.setTimeout(() => loadData(search), search.trim() ? 250 : 0);
-    return () => window.clearTimeout(timer);
-  }, [search]);
+  useEffect(() => {
+    if (!chatOpen) return;
+    const mobileViewport = window.matchMedia("(max-width: 760px)");
+    const previousOverflow = document.body.style.overflow;
+    const previousRootOverflow = document.documentElement.style.overflow;
+    const syncScrollLock = () => {
+      const overflow = mobileViewport.matches ? "hidden" : previousOverflow;
+      document.body.style.overflow = overflow;
+      document.documentElement.style.overflow = mobileViewport.matches
+        ? "hidden"
+        : previousRootOverflow;
+    };
 
-  const filteredCount = useMemo(() => rows.length, [rows]);
+    syncScrollLock();
+    mobileViewport.addEventListener("change", syncScrollLock);
+    return () => {
+      mobileViewport.removeEventListener("change", syncScrollLock);
+      document.body.style.overflow = previousOverflow;
+      document.documentElement.style.overflow = previousRootOverflow;
+    };
+  }, [chatOpen]);
+
+  useEffect(() => {
+    if (activePage !== "customers") return;
+    const timer = window.setTimeout(
+      () => loadData(search, customerPage),
+      search.trim() ? 250 : 0,
+    );
+    return () => {
+      window.clearTimeout(timer);
+      customerRequestId.current += 1;
+    };
+  }, [search, customerPage, activePage]);
+
+  const filteredCount = customerTotal;
+  const customerPageCount = Math.max(
+    Math.ceil(customerTotal / customerPageSize),
+    1,
+  );
+  const firstCustomerRow = customerTotal === 0
+    ? 0
+    : (customerPage - 1) * customerPageSize + 1;
+  const lastCustomerRow = Math.min(customerPage * customerPageSize, customerTotal);
+  const visibleReferenceColumns = activePage === "tarif"
+    ? referenceColumns.filter((column) => column.trim().toLowerCase() !== "kondisi")
+    : referenceColumns;
 
   function notify(message: string, type: "success" | "error" | "info" = "success") {
     if (type === "error") toast.error(message);
@@ -510,7 +852,13 @@ export default function Dashboard({
       notify(result.message, "success");
       await loadData();
     } catch (caught) {
-      notify(caught instanceof Error ? caught.message : "Gagal menyimpan.", "error");
+      notify(
+        userVisibleErrorMessage(
+          caught,
+          "Data pelanggan belum berhasil disimpan. Silakan coba lagi.",
+        ),
+        "error",
+      );
     }
   }
 
@@ -531,7 +879,13 @@ export default function Dashboard({
       await loadData();
     } catch (caught) {
       setDeleteTarget(null);
-      notify(caught instanceof Error ? caught.message : "Gagal menghapus.", "error");
+      notify(
+        userVisibleErrorMessage(
+          caught,
+          "Data pelanggan belum berhasil dihapus. Silakan coba lagi.",
+        ),
+        "error",
+      );
     }
   }
 
@@ -547,12 +901,15 @@ export default function Dashboard({
       });
       const payload = await response.json();
       if (!response.ok) {
-        throw new Error(payload.error || "Workbook belum dapat diimpor.");
+        throw userVisibleErrorFromPayload(
+          payload,
+          "Workbook belum dapat diimpor. Periksa file lalu coba lagi.",
+        );
       }
 
       invalidateDashboardCache("customers", "limiter", "tarif", "history");
       const summary = payload.data?.unchanged
-        ? "Workbook ini sudah pernah diimpor; tidak ada perubahan."
+        ? "Workbook ini sudah pernah diimpor, tidak ada perubahan."
         : `Impor selesai: ${payload.data?.customers ?? 0} pelanggan, ${payload.data?.limiter ?? 0} limiter, dan ${payload.data?.tarif ?? 0} tarif diproses.`;
       setWorkbookUploadFile(null);
       if (workbookInputRef.current) workbookInputRef.current.value = "";
@@ -560,7 +917,10 @@ export default function Dashboard({
       await loadData();
     } catch (caught) {
       notify(
-        caught instanceof Error ? caught.message : "Workbook belum dapat diimpor.",
+        userVisibleErrorMessage(
+          caught,
+          "Workbook belum dapat diimpor. Periksa format file lalu coba lagi.",
+        ),
         "error",
       );
     } finally {
@@ -570,110 +930,618 @@ export default function Dashboard({
 
   async function logout() {
     setMobileNavOpen(false);
-    const response = await fetch("/api/admin?action=logout", { method: "POST" });
-    if (!response.ok) {
-      notify("Keluar dari panel belum berhasil.", "error");
+    try {
+      const response = await fetch("/api/admin?action=logout", { method: "POST" });
+      if (!response.ok) {
+        notify("Belum berhasil keluar dari panel admin. Silakan coba lagi.", "error");
+        return;
+      }
+      invalidateDashboardCache("customers", "limiter", "tarif", "history");
+      notify("Anda telah keluar dari panel admin.", "info");
+      router.replace("/login");
+    } catch {
+      notify("Koneksi terputus. Anda belum berhasil keluar dari panel admin.", "error");
+    }
+  }
+
+  async function resolveChatMutationTarget(query: string) {
+    const idMatch = query.match(/^(?:#|id\s*[:#]?\s*)(\d+)$/i);
+    if (idMatch) {
+      try {
+        const result = await api("customer", { id: Number(idMatch[1]) });
+        return [result.data as AdminSearchResult];
+      } catch (caught) {
+        if (caught instanceof Error && caught.message === "Pelanggan tidak ditemukan.") return [];
+        throw caught;
+      }
+    }
+    const result = await api("admin-search", { type: "cari", search: query });
+    return Array.isArray(result.data) ? result.data as AdminSearchResult[] : [];
+  }
+
+  async function executeChatTool(action: unknown): Promise<{
+    text: string;
+    pendingAction?: PendingChatAction;
+  }> {
+    if (!isRecord(action) || typeof action.name !== "string" || !isRecord(action.args)) {
+      throw new Error("Respons Gemini tidak memuat tindakan yang valid.");
+    }
+    const args = action.args;
+    if (action.name === "search_customers" || action.name === "search_hssp") {
+      const query = readChatString(args.query, "kata kunci pelanggan");
+      const hssp = action.name === "search_hssp";
+      const result = await api("admin-search", {
+        type: hssp ? "hssp" : "cari",
+        search: query,
+      });
+      const rows = Array.isArray(result.data) ? result.data as AdminSearchResult[] : [];
+      return { text: formatChatCustomerResults(rows, hssp) };
+    }
+
+    if (action.name === "search_reference_data") {
+      if (args.table !== "limiter" && args.table !== "tarif") {
+        throw userVisibleError(
+          "Data referensi yang diminta belum tersedia.",
+          "Data referensi belum tersedia.",
+        );
+      }
+      const table = args.table as ReferencePage;
+      const query = typeof args.query === "string" ? args.query.trim() : "";
+      const result = await api("reference", { table, search: query, page: 1 });
+      const rows = Array.isArray(result.data)
+        ? result.data as Array<Record<string, unknown>>
+        : [];
+      const columns = Array.isArray(result.columns) ? result.columns as string[] : [];
+      if (rows.length === 0) {
+        return { text: `Saya belum menemukan data ${table}${query ? ` untuk "${query}"` : ""}.` };
+      }
+      const summaries = rows.slice(0, 5).map((row, index) => {
+        const values = columns.slice(0, 6).map(
+          (column) => `${column.replaceAll("_", " ")}: ${displayValue(row[column])}`,
+        );
+        const remainingColumns = columns.length > 6
+          ? ` · dan ${columns.length - 6} kolom lainnya`
+          : "";
+        return `${index + 1}. ${values.join(" · ")}${remainingColumns}`;
+      });
+      const total = Number(result.total || rows.length);
+      return {
+        text: `Data ${table}${query ? ` untuk "${query}"` : ""}: ${total} baris ditemukan. Menampilkan ${Math.min(rows.length, 5)} hasil teratas:\n\n${summaries.join("\n\n")}`,
+      };
+    }
+
+    if (action.name === "read_telegram_access") {
+      const rawTelegramUserId = args.telegram_user_id;
+      const telegramUserId = typeof rawTelegramUserId === "string"
+        ? rawTelegramUserId.trim()
+        : typeof rawTelegramUserId === "number" && Number.isSafeInteger(rawTelegramUserId)
+          ? String(rawTelegramUserId)
+          : "";
+      if (
+        rawTelegramUserId !== undefined &&
+        (!/^[1-9]\d{0,15}$/.test(telegramUserId) ||
+          !Number.isSafeInteger(Number(telegramUserId)))
+      ) {
+        throw userVisibleError(
+          "ID Telegram harus berupa angka yang valid.",
+          "Mohon kirim ID Telegram berupa angka.",
+        );
+      }
+      const result = await api(
+        "telegram-access",
+        telegramUserId ? { telegramUserId } : undefined,
+      );
+      const rows: Record<string, unknown>[] = Array.isArray(result.data)
+        ? result.data.filter(
+            (row: unknown): row is Record<string, unknown> => isRecord(row),
+          )
+        : [];
+      const statusLabels: Record<string, string> = {
+        allowed: "Diizinkan",
+        blocked: "Diblokir",
+        revoked: "Dicabut",
+      };
+      if (telegramUserId && rows.length === 0) {
+        return {
+          text: `ID Telegram ${telegramUserId} belum tercatat pada daftar akses, sehingga secara default tidak diizinkan.`,
+        };
+      }
+      if (rows.length === 0) {
+        return {
+          text: "Belum ada ID Telegram pada daftar akses. Bot menolak akses untuk ID yang tidak terdaftar.",
+        };
+      }
+      const summaries = rows.map((row, index) => {
+        const id = typeof row.telegram_user_id === "string"
+          ? row.telegram_user_id
+          : String(row.telegram_user_id ?? "");
+        const status = typeof row.status === "string"
+          ? statusLabels[row.status] || "Tidak dikenal"
+          : "Tidak dikenal";
+        const source = row.source === "env" ? " · dari ALLOWED_USER_IDS" : "";
+        return `${index + 1}. ${id} · ${status}${source}`;
+      });
+      const total = Number(result.total || rows.length);
+      const more = total > rows.length
+        ? `\n\nMenampilkan ${rows.length} dari ${total} ID. Sebutkan ID tertentu untuk memeriksa statusnya.`
+        : "";
+      return {
+        text: `Daftar akses bot Telegram:\n\n${summaries.join("\n")}${more}\n\nPerubahan izin berlaku pada pesan berikutnya tanpa restart.`,
+      };
+    }
+
+    if (action.name === "prepare_telegram_access_change") {
+      const rawTelegramUserId = args.telegram_user_id;
+      const telegramUserId = typeof rawTelegramUserId === "string"
+        ? rawTelegramUserId.trim()
+        : typeof rawTelegramUserId === "number" && Number.isSafeInteger(rawTelegramUserId)
+          ? String(rawTelegramUserId)
+          : "";
+      const status = args.status;
+      if (
+        !/^[1-9]\d{0,15}$/.test(telegramUserId) ||
+        !Number.isSafeInteger(Number(telegramUserId))
+      ) {
+        throw userVisibleError(
+          "ID Telegram harus berupa angka yang valid.",
+          "Mohon kirim ID Telegram yang ingin diubah aksesnya.",
+        );
+      }
+      if (status !== "allowed" && status !== "blocked" && status !== "revoked") {
+        throw userVisibleError(
+          "Status akses Telegram belum tersedia.",
+          "Pilih akses diizinkan, diblokir, atau dicabut.",
+        );
+      }
+      const statusLabels = {
+        allowed: "diizinkan menggunakan bot",
+        blocked: "diblokir dari bot",
+        revoked: "dicabut aksesnya dari daftar yang diizinkan",
+      } as const;
+      return {
+        text: `Usulan: ID Telegram ${telegramUserId} akan ${statusLabels[status]}. Belum ada perubahan. Konfirmasi hanya jika ID dan tindakan sudah benar; perubahan berlaku pada pesan bot berikutnya tanpa restart.`,
+        pendingAction: {
+          kind: "telegramAccess",
+          telegramUserId,
+          status,
+          summary: `ID Telegram: ${telegramUserId}\nTindakan: ${statusLabels[status]}\nBot akan menerapkan status ini pada pesan berikutnya tanpa restart.`,
+        },
+      };
+    }
+
+    if (action.name === "read_recent_history") {
+      const requestedLimit = Number(args.limit);
+      const limit = Number.isFinite(requestedLimit)
+        ? Math.min(Math.max(Math.trunc(requestedLimit), 1), 20)
+        : 5;
+      const result = await api("logs", { limit });
+      const rows = Array.isArray(result.data) ? result.data as Activity[] : [];
+      if (rows.length === 0) return { text: "Belum ada riwayat aktivitas yang tercatat." };
+      const summaries = rows.map((activity, index) => {
+        const time = formatActivityDate(activity.created_at);
+        const preview = activity.command_preview ? `\n   ${activity.command_preview}` : "";
+        return `${index + 1}. ${time} · ${activityActionLabels[activity.action] || "Aktivitas lainnya"} · ${activityOutcomeLabels[activity.outcome]}${preview}`;
+      });
+      return { text: `Berikut ${rows.length} aktivitas terbaru:\n\n${summaries.join("\n\n")}` };
+    }
+
+    if (action.name === "prepare_activity_cleanup") {
+      const fromDate = typeof args.from_date === "string" ? args.from_date.trim() : "";
+      const toDate = typeof args.to_date === "string" ? args.to_date.trim() : "";
+      if (!isValidChatDate(fromDate) || !isValidChatDate(toDate) || fromDate > toDate) {
+        return {
+          text: "Saya perlu rentang tanggal yang valid dalam format tahun-bulan-tanggal (WIB). Untuk satu hari, gunakan tanggal yang sama sebagai tanggal awal dan akhir.",
+        };
+      }
+
+      const preview = await api("activity-cleanup-preview", {
+        method: "POST",
+        body: JSON.stringify({ fromDate, toDate }),
+      });
+      const expectedCount = Number(preview.data?.count);
+      if (!Number.isSafeInteger(expectedCount) || expectedCount < 0) {
+        throw new Error("Jumlah riwayat untuk pratinjau tidak valid.");
+      }
+      if (expectedCount === 0) {
+        return {
+          text: `Tidak ada riwayat aktivitas pada ${fromDate}${fromDate === toDate ? "" : ` sampai ${toDate}`} WIB. Tidak ada data yang dihapus.`,
+        };
+      }
+      const maxRows = Number(preview.data?.maxRows);
+      if (!Number.isSafeInteger(maxRows) || maxRows < 1) {
+        throw new Error("Batas backup riwayat tidak valid.");
+      }
+      if (expectedCount > maxRows) {
+        return {
+          text: `Ada ${expectedCount} aktivitas pada rentang tanggal tersebut, sedangkan satu backup dibatasi ${maxRows} baris. Persempit rentang tanggal sebelum mencoba lagi. Tidak ada data yang dihapus.`,
+        };
+      }
+
+      const dateSummary = fromDate === toDate
+        ? `${fromDate} WIB`
+        : `${fromDate} sampai ${toDate} WIB`;
+      return {
+        text: `Saya menemukan ${expectedCount} aktivitas pada ${dateSummary}. Belum ada data yang dihapus. Unduh backup Excel terlebih dahulu, lalu konfirmasi penghapusan jika jumlah dan tanggalnya sudah benar. Catatan penghapusan akan tetap tersimpan di Riwayat untuk keperluan audit.`,
+        pendingAction: {
+          kind: "activityCleanup",
+          fromDate,
+          toDate,
+          expectedCount,
+          backupHash: null,
+          backupDownloaded: false,
+          summary: `Hapus ${expectedCount} aktivitas dari ${dateSummary}. Backup Excel wajib diunduh sebelum konfirmasi. Catatan penghapusan tetap disimpan untuk audit.`,
+        },
+      };
+    }
+
+    if (action.name === "read_user_activity") {
+      const rawTelegramUserId = args.telegram_user_id;
+      const telegramUserId = typeof rawTelegramUserId === "number"
+        && Number.isSafeInteger(rawTelegramUserId)
+        ? String(rawTelegramUserId)
+        : typeof rawTelegramUserId === "string"
+          ? rawTelegramUserId.trim()
+          : "";
+      if (!/^[1-9]\d{0,15}$/.test(telegramUserId) || !Number.isSafeInteger(Number(telegramUserId))) {
+        throw userVisibleError(
+          "ID Telegram harus berupa angka yang valid.",
+          "Mohon kirim ID Telegram berupa angka.",
+        );
+      }
+
+      const requestedLimit = Number(args.limit);
+      const limit = Number.isFinite(requestedLimit)
+        ? Math.min(Math.max(Math.trunc(requestedLimit), 1), 20)
+        : 10;
+      const result = await api("logs", { limit, telegramUserId });
+      const rows = Array.isArray(result.data) ? result.data as Activity[] : [];
+      if (rows.length === 0) {
+        return {
+          text: `Belum ada aktivitas yang tercatat untuk ID Telegram ${telegramUserId}. Saya hanya dapat melihat riwayat yang tercatat, bukan status online pengguna.`,
+        };
+      }
+
+      const userName = rows[0].telegram_name?.trim();
+      const username = rows[0].telegram_username?.trim();
+      const identity = [
+        userName || null,
+        username ? `@${username}` : null,
+      ].filter(Boolean).join(" · ");
+      const summaries = rows.map((activity, index) => {
+        const time = formatActivityDate(activity.created_at);
+        const preview = activity.command_preview
+          ? `\n   ${activity.command_preview}`
+          : "";
+        return `${index + 1}. ${time} · ${activityActionLabels[activity.action] || "Aktivitas lainnya"} · ${activityOutcomeLabels[activity.outcome]}${preview}`;
+      });
+      const identitySummary = identity ? ` (${identity})` : "";
+      return {
+        text: `Berikut ${rows.length} aktivitas terbaru yang tercatat untuk ID Telegram ${telegramUserId}${identitySummary}. Ini bukan status online atau aktivitas langsung pengguna:\n\n${summaries.join("\n\n")}`,
+      };
+    }
+
+    if (action.name === "download_admin_report") {
+      if (args.report !== "tunggakan" && args.report !== "hssp") {
+        throw userVisibleError(
+          "Jenis laporan yang diminta belum tersedia.",
+          "Laporan belum tersedia.",
+        );
+      }
+      const downloaded = await downloadAdminReport(args.report);
+      return {
+        text: downloaded
+          ? `Laporan ${args.report === "hssp" ? "selisih HSSP" : "tunggakan"} berhasil diunduh.`
+          : `Laporan ${args.report === "hssp" ? "selisih HSSP" : "tunggakan"} belum berhasil diunduh.`,
+      };
+    }
+
+    if (action.name === "get_admin_features") {
+      return {
+        text: "Dashboard ini memiliki halaman Pelanggan untuk mencari dan mengelola data; Limiter untuk melihat pemakaian dan status; Tarif untuk referensi paket; Fitur Admin untuk pencarian, perbandingan HSSP, dan laporan; serta Riwayat untuk aktivitas terbaru. Data Limiter terhubung ke pelanggan lewat NCLI dan mencakup kelompok pemakaian/koneksi, jumlah perangkat, penggunaan RADIUS dalam TB, dan kelompok ekosistem. Chatbot dapat membantu menjelaskan aplikasi, mencari data, melihat daftar izin bot Telegram, serta menyiapkan usulan untuk mengizinkan, memblokir, atau mencabut akses ID Telegram. Perubahan izin bot berlaku tanpa restart setelah Admin menekan Konfirmasi. Tambah, ubah, atau hapus pelanggan juga hanya dijalankan setelah Admin mengonfirmasi.",
+      };
+    }
+
+    if (action.name === "create_customer") {
+      const fields = readChatCustomerFields(args);
+      if (!fields.nama || !fields.notel) {
+        return { text: "Untuk menambahkan pelanggan, saya perlu nama dan nomor telepon. Silakan kirim kedua data tersebut." };
+      }
+      return {
+        text: "Saya siapkan data pelanggan berikut. Periksa dulu sebelum menyimpan:",
+        pendingAction: {
+          kind: "create",
+          fields,
+          summary: formatChatCustomerFields(fields),
+        },
+      };
+    }
+
+    if (action.name === "update_customer" || action.name === "delete_customer") {
+      const query = readChatString(args.query, "nama, ID, nomor telepon, atau ND pelanggan");
+      const matches = await resolveChatMutationTarget(query);
+      if (matches.length === 0) {
+        return { text: `Saya tidak menemukan pelanggan "${query}". Coba nama, nomor telepon, ND, atau ID baris yang lebih tepat.` };
+      }
+      if (matches.length > 1) {
+        const choices = matches.slice(0, 5).map(
+          (customer) => `- ${displayValue(customer.NAMA)} · Telepon ${displayValue(customer.NOTEL)} · ND ${displayValue(customer.ND_REFERENCE)}`,
+        );
+        return {
+          text: `Saya menemukan beberapa pelanggan yang cocok. Agar tidak mengubah data yang keliru, mohon kirim nomor telepon, ND, atau ID yang lebih spesifik:\n\n${choices.join("\n")}`,
+        };
+      }
+      const customer = matches[0];
+      const id = Number(customer.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw new Error("ID pelanggan tidak valid; perubahan belum disiapkan.");
+      }
+      const customerLabel =
+        `${displayValue(customer.NAMA)} · Telepon ${displayValue(customer.NOTEL)} · ND ${displayValue(customer.ND_REFERENCE)}`;
+
+      if (action.name === "delete_customer") {
+        return {
+          text: `Saya menemukan pelanggan: ${customerLabel}. Penghapusan belum dilakukan.`,
+          pendingAction: {
+            kind: "delete",
+            id,
+            summary: `Hapus pelanggan berikut?\n${customerLabel}`,
+          },
+        };
+      }
+
+      const fields = readChatCustomerFields(args.fields);
+      if (Object.keys(fields).length === 0) {
+        return { text: "Saya belum menerima field yang perlu diubah. Sebutkan perubahan yang diinginkan, misalnya status layanan atau nomor telepon." };
+      }
+      return {
+        text: `Saya menemukan pelanggan: ${customerLabel}. Berikut perubahan yang disiapkan:`,
+        pendingAction: {
+          kind: "update",
+          id,
+          fields,
+          summary: formatChatCustomerFields(fields),
+        },
+      };
+    }
+
+    throw new Error("Gemini memilih fitur yang tidak tersedia untuk chatbot admin.");
+  }
+
+  async function confirmChatAction(messageIndex: number) {
+    const pendingAction = chat[messageIndex]?.pendingAction;
+    if (!pendingAction || chatBusy) return;
+    if (
+      pendingAction.kind === "activityCleanup" &&
+      (!pendingAction.backupDownloaded || !pendingAction.backupHash)
+    ) {
+      notify("Unduh backup Excel terlebih dahulu sebelum menghapus riwayat.", "info");
       return;
     }
-    invalidateDashboardCache("customers", "limiter", "tarif", "history");
-    notify("Anda telah keluar dari panel admin.", "info");
-    router.replace("/login");
+    setChatBusy(true);
+    try {
+      const result = pendingAction.kind === "delete"
+        ? await api("delete", {
+            method: "POST",
+            body: JSON.stringify({ id: pendingAction.id }),
+          })
+        : pendingAction.kind === "activityCleanup"
+          ? await api("activity-cleanup-delete", {
+              method: "POST",
+              body: JSON.stringify({
+                fromDate: pendingAction.fromDate,
+                toDate: pendingAction.toDate,
+                expectedCount: pendingAction.expectedCount,
+                backupHash: pendingAction.backupHash,
+                confirm: true,
+              }),
+            })
+          : pendingAction.kind === "telegramAccess"
+            ? await api("telegram-access", {
+                method: "POST",
+                body: JSON.stringify({
+                  telegramUserId: pendingAction.telegramUserId,
+                  status: pendingAction.status,
+                  confirm: true,
+                }),
+              })
+          : await api("save", {
+              method: "POST",
+              body: JSON.stringify({
+                ...(pendingAction.kind === "update" ? { id: pendingAction.id } : {}),
+                ...pendingAction.fields,
+              }),
+            });
+      invalidateDashboardCache("customers", "history");
+      setChat((current) => current.map((message, index) =>
+        index === messageIndex
+          ? {
+              ...message,
+              text: `${message.text}\n\n${result.message}${result.id ? ` ID: ${result.id}.` : ""}`,
+              pendingAction: undefined,
+            }
+          : message,
+      ));
+      notify(result.message, "success");
+      if (activePageRef.current === "customers") await loadData();
+      if (activePageRef.current === "history") await loadHistory(true);
+    } catch (caught) {
+      const message = userVisibleErrorMessage(
+        caught,
+        pendingAction.kind === "activityCleanup"
+          ? "Penghapusan riwayat belum dapat dipastikan. Periksa halaman Riwayat sebelum mencoba kembali."
+          : pendingAction.kind === "telegramAccess"
+            ? "Perubahan akses bot belum dapat dipastikan. Periksa kembali status ID sebelum mencoba lagi."
+            : "Perubahan pelanggan belum dapat dipastikan. Periksa data pelanggan sebelum mencoba kembali.",
+      );
+      setChat((current) => current.map((chatMessage, index) =>
+        index === messageIndex
+          ? {
+              ...chatMessage,
+              text: `${chatMessage.text}\n\n${message}`,
+              pendingAction: undefined,
+            }
+          : chatMessage,
+      ));
+      notify(message, "error");
+    } finally {
+      setChatBusy(false);
+    }
+  }
+
+  async function downloadActivityCleanupBackup(messageIndex: number) {
+    const pendingAction = chat[messageIndex]?.pendingAction;
+    if (!pendingAction || pendingAction.kind !== "activityCleanup" || chatBusy) return;
+    setChatBusy(true);
+    try {
+      const response = await fetch("/api/data?action=activity-cleanup-backup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+        body: JSON.stringify({
+          fromDate: pendingAction.fromDate,
+          toDate: pendingAction.toDate,
+          expectedCount: pendingAction.expectedCount,
+        }),
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        const payload = await response.json();
+        throw userVisibleErrorFromPayload(
+          payload,
+          "Backup riwayat belum dapat diunduh. Data belum dihapus.",
+        );
+      }
+
+      const backup = await response.blob();
+      if (backup.size === 0) {
+        throw new Error("File backup kosong; riwayat belum dihapus.");
+      }
+      const backupHash = response.headers.get("x-activity-backup-hash");
+      if (!backupHash || !/^[a-f0-9]{64}$/.test(backupHash)) {
+        throw new Error("File backup belum dapat diverifikasi; riwayat belum dihapus.");
+      }
+      const objectUrl = window.URL.createObjectURL(backup);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = `backup-riwayat-${pendingAction.fromDate}-${pendingAction.toDate}.xlsx`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 1000);
+
+      setChat((current) => current.map((message, index) =>
+        index === messageIndex && message.pendingAction?.kind === "activityCleanup"
+          ? {
+              ...message,
+              pendingAction: {
+                ...message.pendingAction,
+                backupHash,
+                backupDownloaded: true,
+              },
+            }
+          : message,
+      ));
+      notify("Backup Excel berhasil diunduh. Periksa file sebelum mengonfirmasi penghapusan.", "success");
+    } catch (caught) {
+      const message = userVisibleErrorMessage(
+        caught,
+        "Backup riwayat belum dapat diunduh. Data belum dihapus.",
+      );
+      notify(message, "error");
+    } finally {
+      setChatBusy(false);
+    }
+  }
+
+  function cancelChatAction(messageIndex: number) {
+    setChat((current) => current.map((message, index) =>
+      index === messageIndex && message.pendingAction
+        ? {
+            ...message,
+            text: `${message.text}\n\nOperasi dibatalkan; data belum diubah.`,
+            pendingAction: undefined,
+          }
+        : message,
+    ));
   }
 
   async function sendChat(event: FormEvent) {
     event.preventDefault();
     const query = chatInput.trim();
-    if (!query || chatBusy) return;
-    const submittedAt = Date.now();
+    if (!query || chatBusy || chat.some((message) => message.pendingAction)) return;
     setChatBusy(true);
     setChat((current) => [...current, { role: "user", text: query }]);
     setChatInput("");
-
-    const reportRequest = /\b(?:unduh|download|laporan|ekspor|export)\b/i.test(query);
-    const reportType = /\b(?:hssp|selisih)\b/i.test(query)
-      ? "hssp"
-      : /\btunggakan?\b/i.test(query)
-        ? "tunggakan"
-        : null;
-    const hsspRequest = /\bhssp\b/i.test(query);
-    const searchType = hsspRequest ? "hssp" : "cari";
-    const hsspMatch = query.match(/\bhssp\b\s*[:,-]?\s*(.+)$/i);
-    const searchMatch = query.match(
-      /^(?:(?:tolong|mohon|bisa)\s+)*(?:cari|carikan|temukan|search)\s*(?:data\s+)?(?:pelanggan\s+)?(?:dengan\s+)?(?:nama\s+)?[:,-]?\s*(.+)$/i,
-    );
     let responseText = "";
+    let pendingAction: PendingChatAction | undefined;
+    let payloadActionUsed = false;
+    let toolFailed = false;
     try {
-      if (reportRequest && reportType) {
-        const downloaded = await downloadAdminReport(reportType);
-        responseText = downloaded
-          ? `Baik, Admin. Laporan ${reportType === "hssp" ? "selisih HSSP" : "tunggakan"} berhasil diunduh.`
-          : `Maaf, Admin. Laporan ${reportType === "hssp" ? "selisih HSSP" : "tunggakan"} belum berhasil diunduh.`;
-      } else if (hsspRequest || searchMatch) {
-        const searchTerm = hsspRequest
-          ? hsspMatch?.[1].trim().replace(/[?!.]+$/, "").replace(/[ ()-]/g, "")
-          : searchMatch?.[1]?.trim();
-        if (!searchTerm) {
-          responseText = hsspRequest
-            ? "Admin, mohon kirim nomor ND atau telepon untuk pemeriksaan HSSP, misalnya: HSSP 295470000."
-            : "Admin, mohon tuliskan nama, nomor telepon, atau ND setelah CARI.";
-        } else {
-          const url = new URL("/api/data", window.location.origin);
-          url.searchParams.set("action", "admin-search");
-          url.searchParams.set("type", searchType);
-          url.searchParams.set("search", searchTerm.replace(/[?!.]+$/, "").trim());
-          const response = await fetch(url, { headers: { Accept: "application/json" } });
-          const payload = await response.json();
-          if (!response.ok) throw new Error(payload.error || "Pencarian admin belum berhasil.");
-          const results = payload.data as AdminSearchResult[];
-          if (results.length === 0) {
-            responseText = "Maaf, Admin. Data pelanggan yang cocok belum ditemukan.";
-          } else {
-            const summaries = results.map((result, index) => {
-              const comparison = result.tariff_comparison && typeof result.tariff_comparison === "object"
-                ? result.tariff_comparison as Record<string, unknown>
-                : null;
-              const details = [
-                `- Nomor telepon: ${displayValue(result.NOTEL)} · ND: ${displayValue(result.ND_REFERENCE)}`,
-                `- STO: ${displayValue(result.STO)} · Alamat: ${displayValue(result.ALAMAT)}`,
-                `- Status layanan: ${displayValue(result.ASSET_STATUS)} · Bulan PS: ${displayValue(result.PERIODE_PS)}`,
-                `- Paket: ${displayValue(result.CITEM)} · Jenis layanan: ${displayValue(result.IS_INDIHOME)}`,
-                `- Tarif: ${formatMoney(result.ARPU)} (${formatMoney(result.TREMS_REV)} + ${formatMoney(result.TREMS_REV_REF)})`,
-                `- Tarif dengan PPN: ${formatMoney(result.ARPU_PPN)}`,
-                `- Pembayaran: ${displayValue(result.CEK_BAYAR)} · Tunggakan: ${displayValue(result.BLN_TGK)} bulan, ${formatMoney(result.TOT_TGK)}`,
-                `- Unit: ${displayValue(result["UNIT (copy)"])} · Wilayah: ${displayValue(result.TELDA)} · Pengelola: ${displayValue(result.NAMA_AM)}`,
-                `- Limiter: ${displayValue(result.usage_group)} · ${displayValue(result.conn_device_group)} · ${displayValue(result.bcp_jumlah_device)} perangkat · ${displayValue(result.radius_usage_tb)} TB · ${displayValue(result.ekosistem_group)}`,
-              ];
-              if (hsspRequest && comparison) {
-                details.push(
-                  `- Selisih HSSP: ${formatMoney(comparison.difference)} (dengan PPN ${formatMoney(comparison.differenceWithTax)})`,
-                  `- Rekomendasi paket: ${displayValue(comparison.recommendedPackage)}`,
-                );
-                if (comparison.note) details.push(`- Catatan: ${String(comparison.note)}`);
-              } else if (hsspRequest) {
-                details.push("- Perbandingan tarif belum tersedia untuk data ini.");
-              }
-              return `${index + 1}. ${displayValue(result.NAMA)}\n${details.join("\n")}`;
-            });
-            responseText = `${summaries.length === 1
-              ? "Berikut data yang saya temukan, Admin:"
-              : `Admin, saya menemukan ${summaries.length} data yang cocok:`}\n\n${summaries.join("\n\n")}`;
+      const response = await fetch("/api/admin-chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          message: query,
+          history: chat
+            .filter((message) => !message.excludeFromGemini)
+            .slice(-8)
+            .map(({ role, text }) => ({ role, text })),
+        }),
+      });
+      const payload = await response.json();
+      if (!response.ok) {
+        throw userVisibleErrorFromPayload(
+          payload,
+          "Asisten Admin belum dapat menjawab. Silakan coba lagi.",
+        );
+      }
+
+      const modelText = typeof payload.text === "string" ? payload.text.trim() : "";
+      const proposedActions: unknown[] = Array.isArray(payload.actions)
+        ? payload.actions
+        : payload.action
+          ? [payload.action]
+          : [];
+      if (proposedActions.length > 0) {
+        payloadActionUsed = true;
+        const actionTexts: string[] = [];
+        for (const action of proposedActions.slice(0, 3)) {
+          try {
+            const actionResult = await executeChatTool(action);
+            actionTexts.push(actionResult.text);
+            if (actionResult.pendingAction) pendingAction = actionResult.pendingAction;
+          } catch (caught) {
+            toolFailed = true;
+            actionTexts.push(`Saya belum dapat menyelesaikan bagian itu: ${
+              userVisibleErrorMessage(
+                caught,
+                "terjadi kendala saat mengambil data. Silakan coba lagi.",
+              )
+            }`);
           }
         }
-      } else if (/^(hai|halo|helo|selamat pagi|selamat siang|selamat sore|selamat malam|terima kasih|makasih)\b/i.test(query)) {
-        responseText = "Halo, Admin! Dengan senang hati, saya dapat membantu:\n1. Mencari data pelanggan (CARI).\n2. Memeriksa tarif HSSP.\n3. Mengunduh laporan tunggakan atau selisih HSSP.";
+        responseText = [modelText, ...actionTexts].filter(Boolean).join("\n\n");
       } else {
-        responseText = "Maaf, Admin. Saya dapat membantu:\n1. Mencari pelanggan berdasarkan nama, nomor telepon, atau ND.\n2. Memeriksa HSSP menggunakan nomor ND atau telepon.\n3. Mengunduh laporan tunggakan atau selisih HSSP.\n\nContoh permintaan:\n- CARI Budi\n- HSSP 295470000\n- Unduh laporan tunggakan";
+        responseText = modelText || "Maaf, saya belum dapat memahami permintaan itu. Bisa dijelaskan sedikit lagi?";
       }
+      setChatServiceError(toolFailed);
     } catch (caught) {
-      const message = caught instanceof Error ? caught.message : "Asisten belum dapat menjawab.";
+      setChatServiceError(true);
+      const message = userVisibleErrorMessage(
+        caught,
+        "Asisten Admin sedang mengalami kendala. Silakan coba lagi beberapa saat.",
+      );
       notify(message, "error");
       responseText = `Maaf, Admin. ${message} Silakan coba kembali.`;
     } finally {
-      const remainingDelay = Math.max(0, 650 - (Date.now() - submittedAt));
-      if (remainingDelay > 0) {
-        await new Promise<void>((resolve) => window.setTimeout(resolve, remainingDelay));
-      }
-      setChat((current) => [...current, { role: "assistant", text: responseText }]);
+      setChat((current) => [
+        ...current,
+        {
+          role: "assistant",
+          text: responseText,
+          pendingAction,
+          excludeFromGemini: Boolean(payloadActionUsed),
+        },
+      ]);
       setChatBusy(false);
     }
   }
@@ -697,6 +1565,16 @@ export default function Dashboard({
     router.push(slug ? `/dashboard/${slug}` : "/dashboard");
   }
 
+  const hasDashboardError = Boolean(
+    error || historyError || referenceError || adminSearchError || chatServiceError,
+  );
+  const isAdminDegraded = adminHealthStatus === "degraded" || hasDashboardError;
+  const adminStatusLabel = isAdminDegraded
+    ? "Panel admin sedang gangguan"
+    : adminHealthStatus === "checking"
+      ? "Memeriksa status panel"
+      : "Panel admin aktif";
+
   return (
     <main className="appShell">
       {mobileNavOpen && (
@@ -714,30 +1592,48 @@ export default function Dashboard({
       >
         <div className="sidebarBrand">
           <button className="brandMark" aria-label="Buka halaman Pelanggan" onClick={() => selectPage("customers")}>
-            <span aria-hidden="true">✦</span>
+            <span className="geminiSymbol" aria-hidden="true">✦</span>
           </button>
           <div className="brandName">
             <strong>Tele Bot</strong>
             <span>Dashboard Admin</span>
           </div>
+          <button
+            className="mobileSidebarClose"
+            type="button"
+            aria-label="Tutup navigasi"
+            onClick={() => setMobileNavOpen(false)}
+          >
+            <X size={20} aria-hidden="true" />
+          </button>
         </div>
         <nav className="sideNav" aria-label="Navigasi halaman admin">
           <p className="sideNavHeading">Menu utama</p>
-          {pageTabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              className={activePage === tab.id ? "sideNavButton active" : "sideNavButton"}
-              aria-current={activePage === tab.id ? "page" : undefined}
-              onClick={() => selectPage(tab.id)}
-            >
-              <span className="sideNavIcon" aria-hidden="true">{tab.icon}</span>
-              <span>{tab.label}</span>
-            </button>
-          ))}
+          {pageTabs.map((tab) => {
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                className={activePage === tab.id ? "sideNavButton active" : "sideNavButton"}
+                aria-current={activePage === tab.id ? "page" : undefined}
+                onClick={() => selectPage(tab.id)}
+              >
+                <span className="sideNavIcon" aria-hidden="true"><Icon size={18} /></span>
+                <span>
+                  {tab.mobileLabel ? (
+                    <>
+                      <span className="desktopNavLabel">{tab.label}</span>
+                      <span className="mobileNavLabel">{tab.mobileLabel}</span>
+                    </>
+                  ) : tab.label}
+                </span>
+              </button>
+            );
+          })}
         </nav>
         <button className="sideLogoutButton" type="button" onClick={logout}>
-          <span className="sideNavIcon" aria-hidden="true">↪</span>
+          <span className="sideNavIcon" aria-hidden="true"><LogOut size={18} /></span>
           <span>Keluar</span>
         </button>
       </aside>
@@ -745,14 +1641,28 @@ export default function Dashboard({
       <div className="appContent">
         <header className="topbar">
           <div className="topbarTitle">
-            <span className="mobileBrand" aria-hidden="true">✦</span>
+            <span className="mobileBrand" aria-hidden="true"><span className="geminiSymbol">✦</span></span>
             <div>
               <h1>{pageInfo[activePage].title}</h1>
               <p>{pageInfo[activePage].description}</p>
             </div>
           </div>
           <div className="topbarActions">
-            <span className="liveStatus"><i />Layanan siap</span>
+            <span
+              className={`liveStatus${isAdminDegraded ? " isDegraded" : adminHealthStatus === "checking" ? " isChecking" : ""}`}
+              role="status"
+              aria-live="polite"
+              title={
+                isAdminDegraded
+                  ? "Ada kendala pada koneksi atau layanan yang sedang digunakan."
+                  : adminHealthStatus === "checking"
+                    ? "Sedang memeriksa koneksi dashboard dan database."
+                    : "Dashboard dan koneksi database tersedia."
+              }
+            >
+              <i aria-hidden="true" />
+              {adminStatusLabel}
+            </span>
             <button
               className="themeToggle"
               type="button"
@@ -776,26 +1686,29 @@ export default function Dashboard({
         </header>
 
         <nav className="pageTabs" aria-label="Halaman admin">
-          {pageTabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              className={activePage === tab.id ? "pageTab active" : "pageTab"}
-              aria-current={activePage === tab.id ? "page" : undefined}
-              onClick={() => selectPage(tab.id)}
-            >
-              <span className="pageTabIcon" aria-hidden="true">{tab.icon}</span>
-              {tab.label}
-            </button>
-          ))}
+          {pageTabs.map((tab) => {
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                className={activePage === tab.id ? "pageTab active" : "pageTab"}
+                aria-current={activePage === tab.id ? "page" : undefined}
+                onClick={() => selectPage(tab.id)}
+              >
+                <span className="pageTabIcon" aria-hidden="true"><Icon size={16} /></span>
+                {tab.label}
+              </button>
+            );
+          })}
         </nav>
 
-        <div className={`layout ${activePage === "history" ? "historyLayout" : ""}`}>
+        <div className={`layout${chatOpen ? " chatOpenLayout" : ""}${activePage === "history" ? " historyLayout" : ""}`}>
           {activePage === "customers" ? (
           <section className="card tableCard">
             <div className="heroRow">
               <div>
-                <h2>Apa yang ingin Anda kelola?</h2>
+                <h2>{pageInfo[activePage].heroTitle}</h2>
                 <p>Kelola data pelanggan, status layanan, dan detailnya.</p>
               </div>
               <div className="heroActions">
@@ -834,11 +1747,11 @@ export default function Dashboard({
               </article>
               <article className="statCard statCyan">
                 <span className="statIcon">◉</span>
-                <div><strong>Penyimpanan</strong><small>Layanan penyimpanan aktif</small></div>
+                <div><strong>Database</strong><small>Data pelanggan dan referensi</small></div>
               </article>
               <article className="statCard statViolet">
                 <span className="statIcon">✦</span>
-                <div><strong>Asisten</strong><small>Bantuan pengaturan</small></div>
+                <div><strong>Asisten</strong><small>Bantuan kelola data</small></div>
               </article>
             </div>
 
@@ -852,7 +1765,10 @@ export default function Dashboard({
                 <input
                   ref={searchInputRef}
                   value={search}
-                  onChange={(event) => setSearch(event.target.value)}
+                  onChange={(event) => {
+                    setSearch(event.target.value);
+                    setCustomerPage(1);
+                  }}
                   placeholder="Cari di seluruh kolom pelanggan..."
                   aria-label="Cari di seluruh kolom pelanggan"
                 />
@@ -861,7 +1777,7 @@ export default function Dashboard({
 
           {error && <div className="notice error">{error}</div>}
           <div className="referenceTableWrap">
-            <table className="referenceTable">
+            <table className="referenceTable" aria-busy={loading}>
               <thead>
                 <tr>
                   <th>Nomor Telepon</th>
@@ -874,9 +1790,19 @@ export default function Dashboard({
               </thead>
               <tbody>
                 {loading ? (
-                  <tr><td colSpan={6} className="empty">Memuat data...</td></tr>
+                  <TableSkeletonRows
+                    labels={["Nomor Telepon", "Pelanggan", "Lokasi", "Layanan", "Status Pembayaran", "Aksi"]}
+                  />
                 ) : rows.length === 0 ? (
-                  <tr><td colSpan={6} className="empty">Tidak ada data.</td></tr>
+                  !error && (
+                    <tr className="referenceEmptyRow">
+                      <td className="empty" colSpan={6}>
+                        {search.trim()
+                          ? "Tidak ada pelanggan yang cocok. Coba kata kunci lain."
+                          : "Belum ada data pelanggan. Tambahkan pelanggan atau impor workbook untuk memulai."}
+                      </td>
+                    </tr>
+                  )
                 ) : rows.map((row) => (
                   <tr key={String(row.id)}>
                     <td data-label="Nomor Telepon"><strong>{field(row, "NOTEL") || "-"}</strong><br /><small>Kode wilayah {field(row, "KW_IH") || "-"}</small></td>
@@ -885,40 +1811,111 @@ export default function Dashboard({
                     <td data-label="Layanan">{field(row, "CITEM") || "-"}<br /><small>{field(row, "ADDON") || "-"}</small></td>
                     <td data-label="Status Pembayaran">{field(row, "CEK_BAYAR") || "-"}<br /><small>{field(row, "TOT_TGK") || "-"}</small></td>
                     <td data-label="Aksi" className="actions">
-                      <button className="light detailButton" onClick={() => setDetailCustomer(row)}>
+                      <button className="light detailButton withIcon" onClick={() => setDetailCustomer(row)}>
+                        <Eye className="buttonIcon" size={16} aria-hidden="true" />
                         Detail
                       </button>
-                      <button className="primary editButton" onClick={() => {
+                      <button className="primary editButton withIcon" onClick={() => {
                         setEditing(row);
                         notify("Formulir perubahan pelanggan dibuka.", "info");
-                      }}>Ubah</button>
-                      <button className="danger" onClick={() => {
+                      }}>
+                        <Pencil className="buttonIcon" size={16} aria-hidden="true" />
+                        Ubah
+                      </button>
+                      <button className="danger withIcon" onClick={() => {
                         deleteCustomer(row.id);
                         notify("Konfirmasi diperlukan sebelum data dihapus.", "info");
-                      }}>Hapus</button>
+                      }}>
+                        <Trash2 className="buttonIcon" size={16} aria-hidden="true" />
+                        Hapus
+                      </button>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          <div className="referenceFooter">
+            <span>
+              Menampilkan {firstCustomerRow}–{lastCustomerRow} dari {customerTotal} pelanggan
+            </span>
+            <div>
+              <button
+                className="light withIcon"
+                type="button"
+                disabled={loading || customerPage <= 1}
+                onClick={() => setCustomerPage((page) => Math.max(page - 1, 1))}
+              >
+                <ChevronLeft className="buttonIcon" size={16} aria-hidden="true" />
+                Sebelumnya
+              </button>
+              <button
+                className="light withIcon"
+                type="button"
+                disabled={loading || customerPage >= customerPageCount}
+                onClick={() => setCustomerPage((page) => Math.min(page + 1, customerPageCount))}
+              >
+                Berikutnya
+                <ChevronRight className="buttonIcon" size={16} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
           </section>
           ) : activePage === "history" ? (
             <section className="card historyCard">
               <div className="heroRow sectionHeroRow">
                 <div>
-                  <h2>Apa yang ingin Anda kelola?</h2>
-                  <p>Tinjau aktivitas dan perintah terbaru dari Telegram.</p>
+                  <h2>{pageInfo[activePage].heroTitle}</h2>
+                  <p>Tinjau dan cari aktivitas yang tercatat dari Telegram.</p>
                 </div>
                 <div className="heroActions">
-                  <button className="light historyRefresh" type="button" onClick={() => loadHistory(true)} disabled={historyLoading}>
-                    {historyLoading ? "Memuat..." : "↻ Perbarui"}
+                  <button className="light historyRefresh withIcon" type="button" onClick={() => loadHistory(true)} disabled={historyLoading}>
+                    <RefreshCw className="buttonIcon" size={16} aria-hidden="true" />
+                    {historyLoading ? "Memuat..." : "Perbarui"}
                   </button>
                 </div>
               </div>
-              {historyError && <div className="notice error">{historyError}</div>}
+              <form
+                className="historySearchForm"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const query = historySearch.trim();
+                  setHistorySearchApplied(query);
+                  void loadHistory(true, query);
+                }}
+              >
+                <div className="toolbar historySearchField">
+                  <Search className="searchIcon" aria-hidden="true" />
+                  <input
+                    value={historySearch}
+                    onChange={(event) => setHistorySearch(event.target.value)}
+                    placeholder="Cari ID, nama, username, atau aktivitas..."
+                    aria-label="Cari riwayat aktivitas"
+                    maxLength={255}
+                  />
+                </div>
+                <button className="primary withIcon" type="submit" disabled={historyLoading}>
+                  <Search className="buttonIcon" size={16} aria-hidden="true" />
+                  Cari
+                </button>
+                {historySearchApplied && (
+                  <button
+                    className="light"
+                    type="button"
+                    disabled={historyLoading}
+                    onClick={() => {
+                      setHistorySearch("");
+                      setHistorySearchApplied("");
+                      void loadHistory(true, "");
+                    }}
+                  >
+                    Hapus pencarian
+                  </button>
+                )}
+              </form>
+              {historyError && <div className="notice error historyError">{historyError}</div>}
               <div className="historyTableWrap">
-                <table className="historyTable">
+                <table className="historyTable" aria-busy={historyLoading}>
                   <thead>
                     <tr>
                       <th>Waktu (WIB)</th>
@@ -930,35 +1927,36 @@ export default function Dashboard({
                   </thead>
                   <tbody>
                     {historyLoading && activities.length === 0 ? (
-                      <tr><td colSpan={5} className="empty">Memuat riwayat...</td></tr>
+                      <TableSkeletonRows
+                        labels={["Waktu (WIB)", "Pengguna Telegram", "Perintah dikirim", "Aktivitas", "Hasil"]}
+                      />
                     ) : activities.length === 0 ? (
-                      <tr><td colSpan={5} className="empty">Belum ada riwayat aktivitas.</td></tr>
+                      !historyError && (
+                        <tr className="historyEmptyRow">
+                          <td className="empty" colSpan={5}>
+                            {historySearchApplied
+                              ? "Tidak ada aktivitas yang cocok dengan pencarian."
+                              : "Belum ada aktivitas yang tercatat."}
+                          </td>
+                        </tr>
+                      )
                     ) : activities.map((activity) => (
                       <tr key={activity.id}>
-                        <td data-label="Waktu (WIB)">{new Intl.DateTimeFormat("id-ID", {
-                          dateStyle: "medium",
-                          timeStyle: "medium",
-                          timeZone: "Asia/Jakarta",
-                        }).format(new Date(activity.created_at))}</td>
+                        <td data-label="Waktu (WIB)">{formatActivityDate(activity.created_at)}</td>
                         <td data-label="Pengguna Telegram">
-                          <strong>Telegram ID {activity.telegram_user_id ?? "-"}</strong>
+                          <strong>ID Telegram {activity.telegram_user_id ?? "-"}</strong>
                           <small>{activity.telegram_name || "-"}{activity.telegram_username ? ` (@${activity.telegram_username})` : ""}</small>
                         </td>
                         <td data-label="Perintah dikirim" className="historyCommand">
                           {activity.command_preview || <span className="mutedCommand">— bukan pesan teks —</span>}
                         </td>
                         <td data-label="Aktivitas">
-                          {activity.action === "message" ? "Pesan Telegram" :
-                            activity.action === "start" ? "Mulai bot" :
-                              activity.action === "reset" ? "Reset percakapan" :
-                                activity.action === "import_excel" ? "Impor Excel" : activity.action}
-                          {activity.target_id !== null && <small>Target ID {activity.target_id}</small>}
+                          {activityActionLabels[activity.action] || "Aktivitas lainnya"}
+                          {activity.target_id !== null && <small>ID pelanggan {activity.target_id}</small>}
                         </td>
                         <td data-label="Hasil">
                           <span className={`activityOutcome ${activity.outcome}`}>
-                            {activity.outcome === "success" ? "Berhasil" :
-                              activity.outcome === "failed" ? "Gagal" :
-                                activity.outcome === "denied" ? "Ditolak" : "Diproses"}
+                            {activityOutcomeLabels[activity.outcome]}
                           </span>
                         </td>
                       </tr>
@@ -967,14 +1965,14 @@ export default function Dashboard({
                 </table>
               </div>
               <p className="historyPrivacyNote">
-                Cuplikan perintah dibatasi 500 karakter; nomor telepon, email, dan token disamarkan.
+                Pencarian mencocokkan ID Telegram, nama, username, jenis aktivitas, dan cuplikan. Maksimal 100 hasil terbaru ditampilkan. Cuplikan perintah dibatasi 500 karakter; nomor telepon, email, dan token disamarkan.
               </p>
             </section>
           ) : activePage === "admin_tools" ? (
             <section className="card adminToolsCard">
               <div className="heroRow sectionHeroRow">
                 <div>
-                  <h2>Apa yang ingin Anda kelola?</h2>
+                  <h2>{pageInfo[activePage].heroTitle}</h2>
                   <p>Cari pelanggan, periksa tarif HSSP, atau unduh laporan admin.</p>
                 </div>
               </div>
@@ -985,7 +1983,7 @@ export default function Dashboard({
                   onClick={() => downloadAdminReport("tunggakan")}
                   disabled={Boolean(adminDownloadLoading)}
                 >
-                  <span className="buttonIcon downloadIcon" aria-hidden="true">↓</span>
+                  <Download className="buttonIcon" size={18} aria-hidden="true" />
                   {adminDownloadLoading === "tunggakan" ? "Menyiapkan..." : "Unduh tunggakan"}
                 </button>
                 <button
@@ -994,7 +1992,7 @@ export default function Dashboard({
                   onClick={() => downloadAdminReport("hssp")}
                   disabled={Boolean(adminDownloadLoading)}
                 >
-                  <span className="buttonIcon downloadIcon" aria-hidden="true">↓</span>
+                  <Download className="buttonIcon" size={18} aria-hidden="true" />
                   {adminDownloadLoading === "hssp" ? "Menyiapkan..." : "Unduh selisih HSSP"}
                 </button>
               </div>
@@ -1018,7 +2016,8 @@ export default function Dashboard({
                     maxLength={255}
                   />
                 </label>
-                <button className="primary" type="submit" disabled={adminSearchLoading || !adminSearch.trim()}>
+                <button className="primary withIcon" type="submit" disabled={adminSearchLoading || !adminSearch.trim()}>
+                  <Search className="buttonIcon" size={16} aria-hidden="true" />
                   {adminSearchLoading ? "Mencari..." : "Cari"}
                 </button>
               </form>
@@ -1027,7 +2026,7 @@ export default function Dashboard({
               </p>
               {adminSearchError && <div className="notice error">{adminSearchError}</div>}
               <div className="tableWrap">
-                <table>
+                <table aria-busy={adminSearchLoading}>
                   <thead>
                     <tr>
                       <th>Pelanggan</th>
@@ -1040,9 +2039,21 @@ export default function Dashboard({
                   </thead>
                   <tbody>
                     {adminSearchLoading && adminSearchRows.length === 0 ? (
-                      <tr><td colSpan={adminSearchType === "hssp" ? 6 : 5} className="empty">Mencari data...</td></tr>
+                      <TableSkeletonRows
+                        labels={adminSearchType === "hssp"
+                          ? ["Pelanggan", "Layanan", "Tarif", "Pembayaran", "Limiter", "Perbandingan HSSP"]
+                          : ["Pelanggan", "Layanan", "Tarif", "Pembayaran", "Limiter"]}
+                      />
                     ) : adminSearchRows.length === 0 ? (
-                      <tr><td colSpan={adminSearchType === "hssp" ? 6 : 5} className="empty">Masukkan pencarian untuk melihat hasil.</td></tr>
+                      !adminSearchError && (
+                        <tr>
+                          <td className="empty" colSpan={adminSearchType === "hssp" ? 6 : 5}>
+                            {adminSearch.trim()
+                              ? "Belum ada hasil yang cocok. Periksa kembali kata kunci, lalu coba lagi."
+                              : "Masukkan nama, nomor telepon, atau ND untuk melihat hasil pencarian."}
+                          </td>
+                        </tr>
+                      )
                     ) : adminSearchRows.map((result) => {
                       const comparison = result.tariff_comparison && typeof result.tariff_comparison === "object"
                         ? result.tariff_comparison as Record<string, unknown>
@@ -1097,7 +2108,7 @@ export default function Dashboard({
             <section className="card referenceCard">
               <div className="heroRow sectionHeroRow">
                 <div>
-                  <h2>Apa yang ingin Anda kelola?</h2>
+                  <h2>{pageInfo[activePage].heroTitle}</h2>
                   <p>
                     {activePage === "limiter"
                       ? "Pantau pemakaian dan status limiter. Tabel hanya dapat dibaca."
@@ -1106,18 +2117,19 @@ export default function Dashboard({
                 </div>
                 <div className="heroActions">
                   <button
-                    className="light historyRefresh"
+                    className="light historyRefresh withIcon"
                     type="button"
                     onClick={() => loadReference(activePage, referenceSearch, referencePage, true)}
                     disabled={referenceLoading}
                   >
-                    {referenceLoading ? "Memuat..." : "↻ Perbarui"}
+                    <RefreshCw className="buttonIcon" size={16} aria-hidden="true" />
+                    {referenceLoading ? "Memuat..." : "Perbarui"}
                   </button>
                 </div>
               </div>
               <div className="referenceToolbar">
                 <p>
-                  {referenceTotal} baris · {referenceColumns.length} kolom
+                  {referenceTotal} baris · {visibleReferenceColumns.length} kolom
                   {referenceSearch ? " · hasil pencarian" : ""}
                 </p>
                 <div className="toolbar">
@@ -1135,23 +2147,41 @@ export default function Dashboard({
               </div>
               {referenceError && <div className="notice error">{referenceError}</div>}
               <div className="referenceTableWrap">
-                <table className="referenceTable">
+                <table className="referenceTable" aria-busy={referenceLoading}>
                   <thead>
                     <tr>
-                      {referenceColumns.map((column) => (
-                        <th key={column}>{column.replaceAll("_", " ")}</th>
-                      ))}
+                      {visibleReferenceColumns.length > 0
+                        ? visibleReferenceColumns.map((column) => (
+                          <th key={column}>{column.replaceAll("_", " ")}</th>
+                        ))
+                        : referenceLoading && Array.from({ length: 4 }, (_, index) => (
+                          <th key={`skeleton-heading-${index}`} aria-hidden="true">
+                            <span className="skeletonBar" />
+                          </th>
+                        ))}
                     </tr>
                   </thead>
                   <tbody>
                     {referenceLoading && referenceRows.length === 0 ? (
-                      <tr><td colSpan={Math.max(referenceColumns.length, 1)} className="empty">Memuat data...</td></tr>
+                      <TableSkeletonRows
+                        labels={visibleReferenceColumns.length > 0
+                          ? visibleReferenceColumns.map((column) => column.replaceAll("_", " "))
+                          : ["", "", "", ""]}
+                      />
                     ) : referenceRows.length === 0 ? (
-                      <tr><td colSpan={Math.max(referenceColumns.length, 1)} className="empty">Tidak ada data.</td></tr>
+                      !referenceError && (
+                        <tr className="referenceEmptyRow">
+                          <td className="empty" colSpan={Math.max(visibleReferenceColumns.length, 1)}>
+                            {referenceSearch.trim()
+                              ? "Data tidak ditemukan. Coba kata kunci lain."
+                              : "Data referensi belum tersedia."}
+                          </td>
+                        </tr>
+                      )
                     ) : referenceRows.map((row, index) => (
                       <tr key={String(row.id ?? index)}>
-                        {referenceColumns.map((column) => (
-                          <td key={column} title={displayValue(row[column])}>
+                        {visibleReferenceColumns.map((column) => (
+                          <td key={column} data-label={column.replaceAll("_", " ")} title={displayValue(row[column])}>
                             {displayValue(row[column])}
                           </td>
                         ))}
@@ -1166,34 +2196,108 @@ export default function Dashboard({
                 </span>
                 <div>
                   <button
-                    className="light"
+                    className="light withIcon"
                     type="button"
                     disabled={referenceLoading || referencePage <= 1}
                     onClick={() => setReferencePage((page) => Math.max(page - 1, 1))}
                   >
+                    <ChevronLeft className="buttonIcon" size={16} aria-hidden="true" />
                     Sebelumnya
                   </button>
                   <button
-                    className="light"
+                    className="light withIcon"
                     type="button"
                     disabled={referenceLoading || referencePage >= Math.max(Math.ceil(referenceTotal / referencePageSize), 1)}
                     onClick={() => setReferencePage((page) => page + 1)}
                   >
+                    <ChevronRight className="buttonIcon" size={16} aria-hidden="true" />
                     Berikutnya
                   </button>
                 </div>
               </div>
             </section>
           )}
-          <aside className="card chatCard">
+          {chatOpen && <div className="chatBackdrop" aria-hidden="true" />}
+          {chatOpen && (
+          <aside
+            id="admin-chat-panel"
+            className="card chatCard"
+            role="dialog"
+            aria-modal="false"
+            aria-labelledby="admin-chat-title"
+          >
             <div className="chatHeader">
-              <div className="geminiMark">✦</div>
-              <div><h2>Asisten Admin</h2><p>CARI, HSSP, dan laporan admin</p></div>
+              <div className="geminiMark"><span className="geminiSymbol">✦</span></div>
+              <div><h2 id="admin-chat-title">Asisten Admin</h2><p>Pelanggan, Limiter, Tarif, akses Telegram, Fitur Admin, dan Riwayat</p></div>
+              <button
+                className="chatCloseButton"
+                type="button"
+                aria-label="Tutup Asisten Admin"
+                onClick={() => setChatOpen(false)}
+              >
+                <X size={20} aria-hidden="true" />
+              </button>
             </div>
             <div className="chatOutput" ref={chatOutputRef} role="log" aria-live="polite" aria-busy={chatBusy}>
               {chat.map((message, index) => (
-                <div className={`chatMessage ${message.role}`} key={`${message.role}-${index}`}>
+                <div
+                  className={`chatMessage ${message.role}${message.pendingAction ? " hasChatConfirmation" : ""}`}
+                  key={`${message.role}-${index}`}
+                >
                   <div className="chatBubble">{message.text}</div>
+                  {message.pendingAction && (
+                    <div className="chatConfirmPanel">
+                      <strong>
+                        {message.pendingAction.kind === "create"
+                          ? "Konfirmasi tambah pelanggan"
+                          : message.pendingAction.kind === "update"
+                            ? "Konfirmasi perubahan pelanggan"
+                            : message.pendingAction.kind === "activityCleanup"
+                              ? "Hapus riwayat aktivitas"
+                              : message.pendingAction.kind === "telegramAccess"
+                                ? "Konfirmasi perubahan akses Telegram"
+                                : "Konfirmasi hapus pelanggan"}
+                      </strong>
+                      <pre>{message.pendingAction.summary}</pre>
+                      <div className="chatConfirmActions">
+                        {message.pendingAction.kind === "activityCleanup" && (
+                          <button
+                            className="light withIcon"
+                            type="button"
+                            disabled={chatBusy}
+                            onClick={() => void downloadActivityCleanupBackup(index)}
+                          >
+                            <Download className="buttonIcon" size={16} aria-hidden="true" />
+                            {message.pendingAction.backupDownloaded
+                              ? "Unduh ulang backup Excel"
+                              : "Unduh backup Excel"}
+                          </button>
+                        )}
+                        <button
+                          className="primary withIcon"
+                          type="button"
+                          disabled={
+                            chatBusy ||
+                            (message.pendingAction.kind === "activityCleanup" &&
+                              (!message.pendingAction.backupDownloaded || !message.pendingAction.backupHash))
+                          }
+                          onClick={() => confirmChatAction(index)}
+                        >
+                          <Check className="buttonIcon" size={16} aria-hidden="true" />
+                          Konfirmasi
+                        </button>
+                        <button
+                          className="light withIcon"
+                          type="button"
+                          disabled={chatBusy}
+                          onClick={() => cancelChatAction(index)}
+                        >
+                          <X className="buttonIcon" size={16} aria-hidden="true" />
+                          Batal
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ))}
               {chat.length === 1 && (
@@ -1203,13 +2307,14 @@ export default function Dashboard({
                     {chatSuggestions.map((suggestion) => (
                       <button
                         key={suggestion.prompt}
-                        className="chatSuggestion"
+                        className="chatSuggestion withIcon"
                         type="button"
                         onClick={() => {
                           setChatInput(suggestion.prompt);
                           chatInputRef.current?.focus();
                         }}
                       >
+                        <MessageSquare className="buttonIcon" size={14} aria-hidden="true" />
                         {suggestion.label}
                       </button>
                     ))}
@@ -1231,20 +2336,46 @@ export default function Dashboard({
                 ref={chatInputRef}
                 value={chatInput}
                 onChange={(event) => setChatInput(event.target.value)}
-                placeholder="CARI Budi, HSSP nomor ND/telepon, atau unduh tunggakan..."
-                disabled={chatBusy}
+                placeholder="Tanya, diskusikan, atau minta bantuan admin..."
+                aria-label="Pesan untuk Asisten Admin"
+                maxLength={4000}
+                disabled={chatBusy || chat.some((message) => message.pendingAction)}
               />
-              <button className="sendButton" type="submit" aria-label={chatBusy ? "Sedang mengirim pesan" : "Kirim pesan"} disabled={chatBusy}>
-                {chatBusy ? <span className="sendSpinner" /> : "➤"}
+              <button className="sendButton" type="submit" aria-label={chatBusy ? "Sedang mengirim pesan" : "Kirim pesan"} disabled={chatBusy || chat.some((message) => message.pendingAction)}>
+                {chatBusy ? <span className="sendSpinner" /> : (
+                  <span className="sendGlyph" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" focusable="false">
+                      <path d="M2.01 21 23 12 2.01 3 2 10l15 2-15 2z" />
+                    </svg>
+                  </span>
+                )}
               </button>
             </form>
           </aside>
+          )}
         </div>
-        <footer className="appFooter">
-          <span>Created by <strong>Ajidev</strong> and <strong>Yandev</strong></span>
+        {!chatOpen && (
+          <button
+            ref={chatLauncherRef}
+            className="chatLauncher"
+            type="button"
+            aria-label="Buka Asisten Admin"
+            aria-expanded={false}
+            aria-controls="admin-chat-panel"
+            aria-haspopup="dialog"
+            title="Buka Asisten Admin"
+            onClick={() => setChatOpen(true)}
+          >
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M20 2H4C2.9 2 2 2.9 2 4v12c0 1.1.9 2 2 2h3v4l5-4h8c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2Z" />
+            </svg>
+          </button>
+        )}
+        <footer className={`appFooter${chatOpen ? " chatOpenFooter" : ""}`}>
+          <span>Dibuat oleh <strong>Ajidev</strong> dan <strong>Yandev</strong></span>
           <div className="footerMeta">
             <span>© 2026</span>
-            <span className="prototypeBadge">Prototype</span>
+            <span className="prototypeBadge">Versi uji coba</span>
           </div>
         </footer>
       </div>
@@ -1256,13 +2387,18 @@ export default function Dashboard({
             notify("Perubahan dibatalkan.", "info");
           }
         }}>
-          <form className="modal" onSubmit={saveCustomer}>
+          <form
+            className="modal"
+            onSubmit={saveCustomer}
+            onInvalidCapture={setFriendlyValidationMessage}
+            onInputCapture={clearFriendlyValidationMessage}
+          >
             <div className="modalHeader">
               <h2>{editing.id ? "Ubah Pelanggan" : "Tambah Pelanggan"}</h2>
               <button type="button" className="close" onClick={() => {
                 setEditing(null);
                 notify("Perubahan dibatalkan.", "info");
-              }}>×</button>
+              }}><span className="closeGlyph" aria-hidden="true">×</span></button>
             </div>
             <div className="formGrid">
               <label>Nama Pelanggan<input name="nama" placeholder="Contoh: Budi Santoso" defaultValue={field(editing, "NAMA")} minLength={2} maxLength={255} pattern="[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9 .,'&amp;()/-]{1,254}" title="Gunakan nama 2–255 karakter, tanpa simbol yang tidak sesuai." required /></label>
@@ -1280,11 +2416,17 @@ export default function Dashboard({
               <label>ARPU<input name="arpu" type="number" inputMode="decimal" min="0" max="9999999999999999.99" step="0.01" placeholder="Contoh: 150000" defaultValue={field(editing, "ARPU")} /></label>
             </div>
             <div className="modalFooter">
-              <button type="button" className="light" onClick={() => {
+              <button type="button" className="light withIcon" onClick={() => {
                 setEditing(null);
                 notify("Perubahan dibatalkan.", "info");
-              }}>Batal</button>
-              <button type="submit" className="primary">Simpan</button>
+              }}>
+                <X className="buttonIcon" size={16} aria-hidden="true" />
+                Batal
+              </button>
+              <button type="submit" className="primary withIcon">
+                <Save className="buttonIcon" size={16} aria-hidden="true" />
+                Simpan
+              </button>
             </div>
           </form>
         </div>
@@ -1298,7 +2440,9 @@ export default function Dashboard({
           }
         }}>
           <div className="confirmModal" role="alertdialog" aria-modal="true" aria-labelledby="workbook-import-title">
-            <div className="confirmIcon">↑</div>
+            <div className="confirmIcon importConfirmIcon">
+              <FileSpreadsheet size={22} strokeWidth={2} aria-hidden="true" />
+            </div>
             <h2 id="workbook-import-title">Impor workbook terbaru?</h2>
             <p><strong>{workbookUploadFile.name}</strong></p>
             <p>
@@ -1309,21 +2453,23 @@ export default function Dashboard({
             <div className="confirmActions">
               <button
                 type="button"
-                className="light"
+                className="light withIcon"
                 disabled={workbookUploading}
                 onClick={() => {
                   setWorkbookUploadFile(null);
                   if (workbookInputRef.current) workbookInputRef.current.value = "";
                 }}
               >
+                <X className="buttonIcon" size={16} aria-hidden="true" />
                 Batal
               </button>
               <button
                 type="button"
-                className="primary"
+                className="primary withIcon"
                 disabled={workbookUploading}
                 onClick={() => void uploadWorkbook()}
               >
+                <Upload className="buttonIcon" size={16} aria-hidden="true" />
                 {workbookUploading ? "Mengimpor..." : "Impor data"}
               </button>
             </div>
@@ -1353,7 +2499,7 @@ export default function Dashboard({
                 aria-label="Tutup detail pelanggan"
                 onClick={() => setDetailCustomer(null)}
               >
-                ×
+                <span className="closeGlyph" aria-hidden="true">×</span>
               </button>
             </div>
             <p className="customerDetailHint">
@@ -1384,8 +2530,14 @@ export default function Dashboard({
             <h2 id="delete-title">Hapus pelanggan?</h2>
             <p>Data pelanggan dengan nomor <strong>{deleteTarget}</strong> akan dihapus secara permanen.</p>
             <div className="confirmActions">
-              <button type="button" className="light" onClick={() => setDeleteTarget(null)}>Batal</button>
-              <button type="button" className="danger" onClick={confirmDeleteCustomer}>Ya, Hapus</button>
+              <button type="button" className="light withIcon" onClick={() => setDeleteTarget(null)}>
+                <X className="buttonIcon" size={16} aria-hidden="true" />
+                Batal
+              </button>
+              <button type="button" className="danger withIcon" onClick={confirmDeleteCustomer}>
+                <Trash2 className="buttonIcon" size={16} aria-hidden="true" />
+                Ya, Hapus
+              </button>
             </div>
           </div>
         </div>

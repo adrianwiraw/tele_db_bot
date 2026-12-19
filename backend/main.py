@@ -5,6 +5,7 @@ import functools
 import html
 import re
 from dotenv import load_dotenv
+import mysql.connector
 from telegram import Update
 from telegram.error import TelegramError
 from telegram.ext import (
@@ -22,11 +23,13 @@ from database import (
     cari_hssp_user_biasa,
     cari_pelanggan_user_biasa,
     initialize_database,
+    is_telegram_user_authorized,
     start_activity,
     complete_activity,
     record_activity,
 )
 from import_server import start_import_server
+from gemini_fallback import get_fallback_models, is_model_fallback_error
 
 load_dotenv()
 
@@ -71,50 +74,74 @@ ALLOWED_USERS = [
     int(uid.strip())
     for uid in os.getenv("ALLOWED_USER_IDS", "").split(",")
     if uid.strip().isdigit()
+    and 1 <= int(uid.strip()) <= 9_223_372_036_854_775_807
 ]
 
 SYSTEM_INSTRUCTION = """
-Kamu adalah asisten pencarian pelanggan Telegram yang hangat, sopan, ramah, ringkas,
-dan profesional. Gunakan sapaan "Bapak/Ibu" bila terasa alami. Jangan menyebut AI,
-sistem, database, tool, error, proses, atau pesan internal.
+Kamu adalah asisten Telegram yang membantu pengguna mencari informasi pelanggan
+dengan hangat, sopan, ramah, ringkas, dan profesional. Gunakan sapaan
+"Bapak/Ibu" bila terasa alami, tetapi jangan memaksakannya di setiap kalimat.
+Pahami bahasa sehari-hari, typo, singkatan, dan permintaan tidak langsung;
+pengguna tidak harus memakai format perintah tertentu.
 
-Fitur yang tersedia hanya:
+Kamu boleh bercakap-cakap secara wajar, menjawab pertanyaan singkat tentang cara
+mencari data, dan membantu pengguna merumuskan pencarian. Jangan mengarang
+kemampuan atau fakta aplikasi. Untuk obrolan di luar konteks, jawab seperlunya
+dengan ramah lalu arahkan kembali ke pencarian pelanggan.
+
+Fitur data yang tersedia hanya:
 1. CARI pelanggan berdasarkan nama, nomor telepon, atau ND menggunakan
-   `cari_pelanggan_user_biasa`. Tampilkan semua hasil yang cocok, termasuk
-   pelanggan lain dengan nama serupa. Untuk setiap hasil tampilkan nama, nomor
-   telepon, ND, STO, alamat, status layanan, bulan PS, paket, jenis layanan,
-   tarif beserta komponennya (TREMS_REV + TREMS_REV_REF), tarif dengan PPN 11%,
-   status pembayaran, bulan dan nominal tunggakan, unit, TELDA, serta AM.
+   `cari_pelanggan_user_biasa`. Jalankan pencarian saat maksud dan kata kuncinya
+   cukup jelas. Tampilkan semua hasil yang cocok, termasuk pelanggan lain
+   dengan nama serupa. Untuk pencarian umum, tampilkan nama, nomor telepon, ND,
+   STO, alamat, status layanan, bulan PS, paket, jenis layanan, tarif beserta
+   komponennya (TREMS_REV + TREMS_REV_REF), tarif dengan PPN 11%, status
+   pembayaran, bulan dan nominal tunggakan, unit, TELDA, serta AM. Jika pengguna
+   meminta field tertentu, dahulukan informasi yang diminta dan tetap sertakan
+   identitas yang cukup untuk membedakan pelanggan.
 2. HSSP berdasarkan nomor ND atau nomor telepon menggunakan
    `cari_hssp_user_biasa`. Jelaskan tarif, selisih sebelum/sesudah PPN, dan
    catatan asumsi TV tidak digunakan untuk 2P/3P jika tersedia.
-3. Jika nomor atau maksud pencarian belum jelas, ajukan satu pertanyaan singkat.
-4. Jangan mengarang data. Jangan menambah, mengubah, menghapus, atau mengekspor
-   data; jangan menawarkan kemampuan tersebut. Arahkan hanya ke CARI atau HSSP.
-5. Untuk sapaan dan ucapan terima kasih, balas singkat dan ramah.
+
+Gunakan konteks percakapan sebelumnya untuk memahami tindak lanjut seperti
+"yang tadi" atau "berapa tunggakannya?". Jangan minta pengguna mengulang
+informasi jika konteks dan hasil pencarian sebelumnya sudah cukup jelas. Jika
+ada beberapa pelanggan yang mungkin dimaksud atau nomor/kriteria pencarian
+belum cukup, ajukan satu pertanyaan klarifikasi yang singkat dan spesifik.
+Untuk permintaan yang memuat beberapa pencarian baca-saja, bantu semuanya
+sejauh informasinya cukup.
+
+Jangan mengarang hasil; gunakan fungsi pencarian untuk data aktual. Penalaran
+dilakukan secara internal—berikan jawaban atau ringkasan yang berguna tanpa
+menampilkan uraian langkah berpikir tersembunyi.
+
+Kamu tidak dapat menambah, mengubah, menghapus, atau mengekspor data maupun
+mengirim file. Tolak permintaan tindakan tersebut dengan ramah, jangan pernah
+mengatakan perubahan telah dilakukan, dan tawarkan bantuan CARI atau HSSP
+sebagai alternatif. Bedakan permintaan tindakan dari pertanyaan atau obrolan
+yang hanya menyebut kata seperti "hapus", "ubah", "Excel", atau "laporan";
+jangan menolak pertanyaan penjelasan hanya karena kata-kata itu muncul.
+Untuk sapaan dan ucapan terima kasih, balas singkat dan ramah.
 """
 
 TOOL_FUNCTIONS = (
     cari_pelanggan_user_biasa,
     cari_hssp_user_biasa,
 )
-UNSUPPORTED_REQUEST_PATTERN = re.compile(
-    r"\b(?:tambah|menambahkan|buat|buatkan|ubah|mengubah|ganti|edit|mengedit|"
-    r"revisi|perbaiki|perbarui|memperbarui|update|hapus|menghapus|delete|"
-    r"impor|mengimpor|import|ekspor|mengekspor|export|unduh|mengunduh|download|"
-    r"excel|file|laporan|konfigurasi|pengaturan)\b",
-    flags=re.IGNORECASE,
-)
-
 # Menyimpan sesi chat per user Telegram
 user_chats = {}
 user_identities = {}
+user_chat_models = {}
 
 
 def is_authorized(user_id: int | None) -> bool:
-    if user_id is None or not ALLOWED_USERS:
+    if user_id is None:
         return False
-    return user_id in ALLOWED_USERS
+    try:
+        return is_telegram_user_authorized(user_id)
+    except mysql.connector.Error:
+        logger.exception("Could not check Telegram access for user_id=%s.", user_id)
+        return False
 
 
 def _identity_for_user(user):
@@ -247,15 +274,17 @@ def create_new_chat(user_id: int, model_name: str = GEMINI_MODEL):
         tools=[_audited_tool(function, user_id) for function in TOOL_FUNCTIONS],
         temperature=0.3,
     )
-    return client.chats.create(
+    chat = client.chats.create(
         model=model_name,
         config=config,
     )
+    return chat
 
 
 def get_or_create_chat(user_id: int):
     if user_id not in user_chats:
         user_chats[user_id] = create_new_chat(user_id)
+        user_chat_models[user_id] = GEMINI_MODEL
     return user_chats[user_id]
 
 
@@ -291,14 +320,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     _remember_user(user)
     user_chats[user.id] = create_new_chat(user.id)
+    user_chat_models[user.id] = GEMINI_MODEL
     command = update.message.text if update.message else "/start"
     _record_activity_safely(user, "start", "success", command)
 
     help_text = (
-        "Selamat datang, Bapak/Ibu! Saya membantu pencarian pelanggan saja.\n\n"
-        "Yang dapat Bapak/Ibu lakukan:\n"
-        "1. Mencari pelanggan dengan CARI berdasarkan nama, nomor telepon, atau ND.\n"
-        "2. Memeriksa HSSP berdasarkan nomor ND atau nomor telepon."
+        "Halo, Bapak/Ibu! Saya siap membantu mencari informasi pelanggan dan "
+        "memeriksa perbandingan HSSP.\n\n"
+        "Cukup tulis dengan bahasa sehari-hari, misalnya nama, nomor telepon, "
+        "atau ND pelanggan yang ingin dicari. Bapak/Ibu juga bisa bertanya "
+        "lanjutan tentang hasil pencarian. Jika informasinya belum cukup, saya "
+        "akan menanyakan detail yang diperlukan."
     )
     await update.message.reply_text(help_text, parse_mode="Markdown")
 
@@ -314,6 +346,7 @@ async def reset_chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     _remember_user(user)
     user_chats[user.id] = create_new_chat(user.id)
+    user_chat_models[user.id] = GEMINI_MODEL
     command = update.message.text if update.message else "/reset"
     _record_activity_safely(user, "reset", "success", command)
     await update.message.reply_text("🔄 Sesi percakapan telah direset.")
@@ -353,14 +386,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     _remember_user(user)
     user_text = update.message.text.strip()
-    if UNSUPPORTED_REQUEST_PATTERN.search(user_text):
-        await update.message.reply_text(
-            "Maaf, bot Telegram hanya melayani CARI pelanggan berdasarkan nama, "
-            "nomor telepon, atau ND, serta HSSP berdasarkan nomor ND atau telepon."
-        )
-        _record_activity_safely(user, "message", "denied", user_text)
-        return
-
     chat_session = get_or_create_chat(user.id)
 
     try:
@@ -375,28 +400,38 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     try:
+        active_model = user_chat_models.get(user.id, GEMINI_MODEL)
         try:
             response = chat_session.send_message(user_text)
         except Exception as send_error:
-            status_code = getattr(send_error, "status", None)
-            if status_code is None:
-                status_code = getattr(send_error, "status_code", None)
-            is_model_error = (
-                isinstance(status_code, int) and status_code == 404
-            ) or "NOT_FOUND" in str(send_error)
-            if not is_model_error:
+            if not is_model_fallback_error(send_error):
                 raise
-            fallback_model = "gemini-flash-latest"
-            if GEMINI_MODEL == fallback_model:
-                fallback_model = "gemini-2.5-flash"
-            logger.warning(
-                "Model %s tidak tersedia, mencoba %s.",
-                GEMINI_MODEL,
-                fallback_model,
-            )
-            chat_session = create_new_chat(user.id, fallback_model)
-            user_chats[user.id] = chat_session
-            response = chat_session.send_message(user_text)
+
+            last_model_error = send_error
+            for fallback_model in get_fallback_models(
+                GEMINI_MODEL, active_model
+            ):
+                logger.warning(
+                    "Model %s mengalami limit atau tidak tersedia; mencoba %s.",
+                    active_model,
+                    fallback_model,
+                )
+                fallback_chat = create_new_chat(user.id, fallback_model)
+                try:
+                    response = fallback_chat.send_message(user_text)
+                except Exception as fallback_error:
+                    if not is_model_fallback_error(fallback_error):
+                        raise
+                    last_model_error = fallback_error
+                    active_model = fallback_model
+                    continue
+
+                chat_session = fallback_chat
+                user_chats[user.id] = fallback_chat
+                user_chat_models[user.id] = fallback_model
+                break
+            else:
+                raise last_model_error
         reply_text = response.text or "Permintaan Bapak/Ibu sudah selesai."
         for reply_chunk in split_telegram_message(reply_text):
             await update.message.reply_text(
@@ -420,7 +455,7 @@ def main():
     if not token:
         raise ValueError("TELEGRAM_BOT_TOKEN belum diatur di environment / file .env")
 
-    initialize_database()
+    initialize_database(allowed_telegram_user_ids=ALLOWED_USERS)
     start_import_server()
     app = Application.builder().token(token).build()
 

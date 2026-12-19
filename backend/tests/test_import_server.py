@@ -80,6 +80,20 @@ class WorkbookImportServerTests(unittest.TestCase):
         self.assertFalse(payload["ok"])
         importer.assert_not_called()
 
+    def test_missing_workbook_sheet_uses_a_clear_message(self):
+        with patch(
+            "backend.import_server.initialize_database",
+            side_effect=KeyError("database"),
+        ):
+            status, payload = self.post(self.valid_xlsx_bytes())
+
+        self.assertEqual(status, 400)
+        self.assertEqual(
+            payload["error"],
+            "Workbook tidak memiliki sheet atau kolom yang diperlukan. "
+            "Periksa file lalu coba lagi.",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

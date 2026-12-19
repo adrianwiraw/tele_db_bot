@@ -69,14 +69,25 @@ file `.env`, bukan `.env_example`.
 
 Model Gemini default yang direkomendasikan adalah `gemini-3-flash-preview`.
 Frontend admin dan bot Telegram dapat menggunakan model yang sama melalui
-`GEMINI_MODEL`.
+`GEMINI_MODEL`. Jika model mengalami limit kuota atau tidak tersedia, keduanya
+akan mencoba `gemini-3.8-flash`, `gemini-3.5-flash-lite`,
+`gemini-3.1-flash-lite`, dan `gemma-4-31b-it`, lalu model fallback lama.
 
-`ALLOWED_USER_IDS` wajib memuat setidaknya satu ID yang valid. Jika kosong,
-semua pengguna akan ditolak. Untuk mengizinkan beberapa pengguna, contoh:
+`ALLOWED_USER_IDS` dapat memuat ID Telegram yang akan dimasukkan ke daftar
+akses MySQL saat aplikasi pertama kali dijalankan. Untuk beberapa ID, pisahkan
+dengan koma:
 
 ```env
 ALLOWED_USER_IDS=123456789,987654321
 ```
+
+Setelah itu, daftar akses MySQL menjadi sumber izin aktif. Admin dapat melihat,
+mengizinkan, memblokir, atau mencabut akses ID lewat Asisten Admin. Setiap
+perubahan memerlukan konfirmasi dan berlaku pada pesan bot berikutnya tanpa
+restart. Status blokir/pencabutan disimpan di database sehingga ID yang
+dikelola Admin tidak otomatis diizinkan kembali oleh nilai environment saat
+bot dimulai ulang. Jika daftar environment kosong, bot menolak semua ID sampai
+Admin mengizinkan setidaknya satu ID melalui dashboard.
 
 Untuk pemakaian **Docker Compose**, biarkan `DB_HOST=localhost` di `.env`.
 Compose akan mengubah host tersebut menjadi `mysql` hanya di dalam container
@@ -121,21 +132,23 @@ Sheet data dan referensi dimigrasikan sebagai berikut:
 Sheet `user biasa` dan `user admin` berisi panduan fitur, bukan data pelanggan
 atau daftar akun. Panduan `user biasa` diterapkan pada pencarian Telegram;
 `user admin` diterapkan pada fitur dashboard admin. Penghapusan tabel
-`user_biasa` dan `user_admin` tidak mengubah whitelist `ALLOWED_USER_IDS`.
+`user_biasa` dan `user_admin` tidak mengubah daftar akses Telegram yang dikelola
+di tabel `telegram_user_access`.
 
 Dashboard admin menampilkan data `pelanggan` dengan pencarian seluruh kolom
 workbook dan detail per baris, sementara formulir tambah/ubah tetap terbatas
 pada field yang divalidasi. Tabel referensi `limiter` dan `tarif` hanya tersedia
 untuk dibaca. Halaman Fitur Admin mendukung pencarian CARI/HSSP, perbandingan
-tarif dan unduhan CSV untuk tunggakan serta selisih HSSP.
+tarif dan unduhan laporan tunggakan serta selisih HSSP dalam format `.xlsx`.
 
 ### Memperbarui data dengan workbook
 
 Admin dapat memilih **Unggah workbook** pada halaman Pelanggan. Unggahan hanya
 tersedia saat dashboard dan bot berjalan dalam Docker Compose lokal. Gunakan
 file `.xlsx` berisi sheet `database`, `limiter`, dan `tarif`; ukuran maksimal
-50 MB dan maksimal 50.000 baris per sheet. Pastikan workbook memiliki header
-yang sesuai dengan workbook sumber.
+50 MB dan maksimal 50.000 baris per sheet. Format selain `.xlsx`, termasuk
+CSV, tidak diterima. Pastikan workbook memiliki header yang sesuai dengan
+workbook sumber.
 
 Pelanggan digabungkan berdasarkan `NCLI`. Baris baru ditambahkan dan nilai
 terisi pada baris yang cocok diperbarui; sel kosong tidak mengosongkan nilai
@@ -182,8 +195,9 @@ Frontend merupakan dashboard khusus admin. Seluruh halaman dan API data dilindun
 login; atur `ADMIN_USERNAME`, `ADMIN_PASSWORD`, dan `ADMIN_SESSION_SECRET` pada
 `.env`. Proxy request Next.js memeriksa sesi admin tanpa pengecekan status login
 otomatis saat dashboard dimuat. Setelah login, sesi HTTP-only disimpan selama
-tujuh hari sebelum kedaluwarsa. Chatbot admin dibatasi pada pencarian CARI/HSSP
-dan unduhan laporan tunggakan/selisih HSSP. Perubahan environment dilakukan
+tujuh hari sebelum kedaluwarsa. Chatbot admin dibatasi pada pencarian CARI/HSSP,
+unduhan laporan, serta pengelolaan izin ID Telegram dengan konfirmasi. Perubahan
+izin Telegram berlaku tanpa restart. Perubahan environment lain dilakukan
 langsung melalui `.env` untuk Docker lokal atau Project Settings untuk Vercel.
 Restart container yang terkait agar konfigurasi lokal baru diterapkan:
 
@@ -293,14 +307,15 @@ tekan `Ctrl+C`.
 
 1. Buka bot di Telegram berdasarkan username yang dibuat melalui BotFather.
 2. Kirim `/start`. Bot akan membuat sesi Gemini baru jika Telegram User ID
-   Anda ada di `ALLOWED_USER_IDS`.
+   Anda berstatus **Diizinkan** pada daftar akses.
 3. Kirim permintaan dalam bahasa sehari-hari. Contoh:
 
    ```text
-   CARI Rina
-   CARI 08123456789
-   CARI 295470000
-   HSSP 295470000
+   Bisa bantu cek data pelanggan Rina?
+   Tolong cari pelanggan dengan nomor 08123456789
+   Saya ingin lihat data untuk ND 295470000
+   Bisa bandingkan HSSP untuk nomor itu?
+   Kalau untuk pelanggan yang tadi, status pembayarannya bagaimana?
    ```
 
 ### Perintah bot
@@ -320,13 +335,28 @@ tekan `Ctrl+C`.
 - **Batas akses:** chatbot Telegram hanya membaca data melalui CARI/HSSP.
   Permintaan tambah, ubah, hapus, impor, ekspor, dan lampiran dokumen tidak
   dijalankan.
+- **Percakapan alami:** pengguna tidak perlu menulis format perintah khusus.
+  Bot memahami pertanyaan sehari-hari dan tindak lanjut tentang hasil pencarian,
+  dapat menjelaskan field yang tersedia, serta meminta klarifikasi jika nama,
+  nomor, atau maksud pencarian belum cukup jelas. Aksesnya tetap hanya-baca:
+  bot tidak dapat mengubah data atau mengirim file.
 
 Chatbot admin pada panel web menggunakan panduan `user admin`: CARI dengan
 informasi pelanggan dan limiter, HSSP berdasarkan ND atau telepon dengan
 perbandingan dan rekomendasi tarif, serta unduhan laporan tunggakan dan selisih
-HSSP (diurutkan dari selisih absolut terbesar). Chatbot admin tidak mengubah
-environment.
+HSSP (diurutkan dari selisih absolut terbesar), serta pengelolaan daftar akses
+bot Telegram. Tambah, blokir, atau cabut akses Telegram memerlukan konfirmasi
+eksplisit dan berlaku tanpa restart.
 CRUD pelanggan tersedia di dashboard terpisah dari percakapan chatbot.
+Chatbot admin juga dapat merangkum aktivitas yang tercatat untuk ID Telegram
+tertentu, termasuk waktu, aksi, hasil, dan pratinjau yang disamarkan. Data ini
+adalah riwayat audit, bukan status online atau aktivitas langsung.
+Riwayat aktivitas dapat dihapus per tanggal atau rentang tanggal WIB melalui
+chatbot admin. Sebelum penghapusan, Admin harus mengunduh backup Excel lalu
+mengonfirmasi jumlah dan rentang yang ditampilkan. Satu backup dibatasi 10.000
+baris; rentang yang lebih besar harus dipersempit. Catatan aksi penghapusan
+tetap masuk ke riwayat untuk audit. Fitur ini tidak menghapus data pelanggan,
+Limiter, atau Tarif.
 
 ### Riwayat aktivitas Telegram
 
@@ -376,8 +406,10 @@ database. Opsi tersebut dapat menghapus volume data.
 
 ## Pemecahan masalah
 
-- **Bot membalas akses ditolak:** periksa bahwa Telegram User ID Anda ada di
-  `ALLOWED_USER_IDS`, formatnya angka dipisahkan koma, kemudian mulai ulang bot.
+- **Bot membalas akses ditolak:** minta Admin memeriksa status ID Telegram pada
+  daftar akses Asisten Admin. Jika baru mengubah izin, pastikan Admin sudah
+  menekan **Konfirmasi**. Jika database tidak tersedia, akses ditolak sementara
+  sampai koneksi kembali.
 - **Token atau API key belum diatur:** periksa nama variabel dan lokasi `.env`.
   Pastikan file berada di direktori utama proyek.
 - **Gagal konek MySQL:**
@@ -395,7 +427,8 @@ database. Opsi tersebut dapat menghapus volume data.
 
 ## Keamanan dan data
 
-- Batasi `ALLOWED_USER_IDS` hanya untuk pengguna yang dipercaya.
+- Batasi daftar akses Telegram hanya untuk pengguna yang dipercaya dan gunakan
+  **Konfirmasi** dengan teliti sebelum mengubah izin.
 - Jangan membagikan atau mengunggah `.env`. Bila token atau API key pernah
   terpublikasi, cabut/revoke kredensial tersebut dan buat yang baru.
 - Buat backup database secara berkala. Volume Docker menjaga data dari

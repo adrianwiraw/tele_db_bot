@@ -7,7 +7,6 @@ const manrope = Manrope({
   subsets: ["latin"],
   variable: "--font-google",
 });
-
 export const metadata: Metadata = {
   title: "Panel Admin Pelanggan",
   description: "Kelola data pelanggan dan pengaturan aplikasi dengan mudah",
